@@ -1,0 +1,47 @@
+{
+  "name": "enterprise-aidd-lab-cc",
+  // Go 1.24 on Debian bookworm (includes gcc for `go test -race`, make, git).
+  "build": { "dockerfile": "Dockerfile" },
+  "features": {
+    // The 1.24 base image is frozen at Go 1.24.5; backend/go.mod needs 1.24.7 and GOTOOLCHAIN=local forbids auto-download.
+    "ghcr.io/devcontainers/features/go:1": { "version": "1.24.7" },
+    "ghcr.io/devcontainers/features/node:1": { "version": "22" },
+    // Lets `make docker-up` / `docker compose` use the host's Docker daemon.
+    "ghcr.io/devcontainers/features/docker-outside-of-docker:1": {}
+  },
+  "containerEnv": {
+    // Same as the Makefile and CI: never auto-download a different Go toolchain.
+    "GOTOOLCHAIN": "local"
+  },
+  "mounts": [
+    // Keep Linux node_modules (esbuild/rollup native binaries) separate from the macOS host copy.
+    "source=${localWorkspaceFolderBasename}-node_modules,target=${containerWorkspaceFolder}/frontend/node_modules,type=volume"
+  ],
+  "forwardPorts": [8080, 5173],
+  "portsAttributes": {
+    "8080": { "label": "API / app (make run, make dev-backend)" },
+    "5173": { "label": "Vite dev server (make dev-frontend)" }
+  },
+  "postCreateCommand": "bash .devcontainer/post-create.sh",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "golang.go",
+        "dbaeumer.vscode-eslint",
+        "esbenp.prettier-vscode",
+        "ms-playwright.playwright"
+      ],
+      "settings": {
+        "go.lintTool": "golangci-lint",
+        "go.lintFlags": ["--path-mode=abs", "--fast-only"],
+        "[go]": { "editor.formatOnSave": true },
+        "[typescript][typescriptreact]": {
+          "editor.defaultFormatter": "esbenp.prettier-vscode",
+          "editor.formatOnSave": true
+        },
+        "eslint.workingDirectories": ["frontend"]
+      }
+    }
+  },
+  "remoteUser": "vscode"
+}
