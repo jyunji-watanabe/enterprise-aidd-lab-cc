@@ -9,7 +9,8 @@ ADDR     ?= :8080
 
 .PHONY: help setup build run dev-backend dev-frontend seed remind reset-db \
         lint lint-backend lint-frontend format typecheck \
-        test test-backend test-frontend coverage e2e check clean docker-up
+        test test-backend test-frontend coverage e2e check clean docker-up \
+        oc-check oc-deploy oc-build oc-url
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
@@ -77,3 +78,22 @@ docker-up: ## Build and start with docker compose
 
 clean: ## Remove build outputs
 	rm -rf bin $(FRONTEND)/dist $(FRONTEND)/coverage $(FRONTEND)/test-results $(FRONTEND)/playwright-report $(BACKEND)/coverage.out
+
+# --- OpenShift (Developer Sandbox) — see docs/openshift-deploy.md --------------
+OC_OVERLAY ?= sandbox
+OC_ENV     := deploy/overlays/$(OC_OVERLAY)/local.env
+-include $(OC_ENV)
+
+oc-check:
+	@test -n "$(NAMESPACE)" || { echo "NAMESPACE is not set: copy $(OC_ENV).example to $(OC_ENV) and fill it in"; exit 1; }
+	@oc whoami >/dev/null || { echo "Not logged in: run the 'oc login --token=... --server=...' command from the web console"; exit 1; }
+
+oc-deploy: oc-check ## Apply the Kustomize overlay (OC_OVERLAY=sandbox) to NAMESPACE from local.env
+	oc apply -k deploy/overlays/$(OC_OVERLAY) -n $(NAMESPACE)
+
+oc-build: oc-check ## Build the image in the cluster from the committed HEAD (triggers a rollout)
+	oc start-build expense --from-repo=. --follow -n $(NAMESPACE)
+	oc rollout status deployment/expense -n $(NAMESPACE)
+
+oc-url: oc-check ## Print the app URL (generated Route host)
+	@echo "https://$$(oc get route expense -n $(NAMESPACE) -o jsonpath='{.spec.host}')"

@@ -1,0 +1,26 @@
+# Builds the repository's Dockerfile inside the cluster (amd64 nodes) from uploaded source:
+#   oc start-build expense --from-repo=. --follow -n <NAMESPACE>   (or: make oc-build)
+apiVersion: build.openshift.io/v1
+kind: BuildConfig
+metadata:
+  name: expense
+spec:
+  source:
+    type: Binary
+  strategy:
+    type: Docker
+    dockerStrategy:
+      dockerfilePath: Dockerfile
+  output:
+    to:
+      kind: ImageStreamTag
+      name: expense:latest
+  # npm ci + vite build + go build need more than the default build memory.
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      memory: 2Gi
+  successfulBuildsHistoryLimit: 2
+  failedBuildsHistoryLimit: 2

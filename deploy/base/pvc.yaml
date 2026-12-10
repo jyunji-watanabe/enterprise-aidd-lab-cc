@@ -1,0 +1,11 @@
+# Holds the SQLite database (/data/expense.db). RWO: only one pod may mount it.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: expense-data
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi

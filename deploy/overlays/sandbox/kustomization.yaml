@@ -1,0 +1,16 @@
+# Red Hat Developer Sandbox: the image is built in the cluster (BuildConfig -> ImageStream),
+# so the architecture of the machine running `oc` does not matter.
+# Deploy:  oc apply -k deploy/overlays/sandbox -n <NAMESPACE>   (or: make oc-deploy)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# Labels the overlay's own resources (BuildConfig, ImageStream) like the base ones.
+labels:
+  - pairs:
+      app.kubernetes.io/name: expense
+      app.kubernetes.io/part-of: expense
+resources:
+  - ../../base
+  - imagestream.yaml
+  - buildconfig.yaml
+patches:
+  - path: deployment-patch.yaml

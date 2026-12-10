@@ -1,0 +1,42 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: expense
+spec:
+  # SQLite cannot be shared across pods: exactly one replica, and the old pod must
+  # stop (releasing the RWO volume) before the new one starts.
+  replicas: 1
+  strategy:
+    type: Recreate
+  template:
+    spec:
+      # No runAsUser: OpenShift assigns a random UID in group 0; the image makes /data group-writable.
+      containers:
+        - name: expense
+          image: expense:latest
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: EXPENSE_DB
+              value: /data/expense.db
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+            failureThreshold: 3
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: expense-data
