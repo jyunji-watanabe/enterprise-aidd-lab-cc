@@ -1,0 +1,15 @@
+# No `host:` on purpose: OpenShift generates one for the namespace, so nothing
+# cluster-specific is committed.
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: expense
+spec:
+  to:
+    kind: Service
+    name: expense
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect

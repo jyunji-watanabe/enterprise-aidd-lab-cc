@@ -1,0 +1,8 @@
+apiVersion: image.openshift.io/v1
+kind: ImageStream
+metadata:
+  name: expense
+spec:
+  # Lets the Deployment's plain `image: expense:latest` resolve to this ImageStream.
+  lookupPolicy:
+    local: true

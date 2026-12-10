@@ -31,6 +31,9 @@ docker compose up --build   # http://localhost:8080
 ```
 （Dockerfile はマルチステージ構成：Node でフロントをビルド → Go で静的バイナリをビルド → alpine に同梱。DB は `expense-data` ボリュームに保存）
 
+### OpenShift（Developer Sandbox）にデプロイ
+手順は [docs/openshift-deploy.md](docs/openshift-deploy.md) を参照（Kustomize: `deploy/base` + `deploy/overlays/sandbox`、イメージはクラスタ内でビルド）。
+
 ### 開発モード（ホットリロード）
 ```bash
 make dev-backend    # API: :8080

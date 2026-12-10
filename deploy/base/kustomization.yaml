@@ -1,0 +1,15 @@
+# Environment-independent manifests for the expense app.
+# Overlays (deploy/overlays/<env>) add the image source, sizing and env-specific settings.
+# No namespace here: pass it with `oc apply -k ... -n <NAMESPACE>`.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+labels:
+  - pairs:
+      app.kubernetes.io/name: expense
+      app.kubernetes.io/part-of: expense
+    includeSelectors: true
+resources:
+  - pvc.yaml
+  - deployment.yaml
+  - service.yaml
+  - route.yaml
