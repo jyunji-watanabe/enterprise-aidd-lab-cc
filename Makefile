@@ -92,8 +92,20 @@ oc-deploy: oc-check ## Apply the Kustomize overlay (OC_OVERLAY=sandbox) to NAMES
 	oc apply -k deploy/overlays/$(OC_OVERLAY) -n $(NAMESPACE)
 
 oc-build: oc-check ## Build the image in the cluster from the committed HEAD (triggers a rollout)
-	oc start-build expense --from-repo=. --follow -n $(NAMESPACE)
-	oc rollout status deployment/expense -n $(NAMESPACE)
+	@# --wait makes a failed build fail this target (--follow alone exits 0).
+	oc start-build expense --from-repo=. --follow --wait -n $(NAMESPACE)
+	@# The image trigger updates the Deployment asynchronously: wait until it references
+	@# the image just built, so rollout status checks the new revision, not the old one.
+	@set -e; \
+	ref=$$(oc get istag expense:latest -n $(NAMESPACE) -o jsonpath='{.image.dockerImageReference}'); \
+	echo "Waiting for deployment/expense to use $${ref##*@}"; \
+	for i in $$(seq 1 60); do \
+	  cur=$$(oc get deployment/expense -n $(NAMESPACE) -o jsonpath='{.spec.template.spec.containers[?(@.name=="expense")].image}'); \
+	  [ "$$cur" = "$$ref" ] && break; \
+	  [ $$i -eq 60 ] && { echo "Timed out: deployment/expense still uses $$cur"; exit 1; }; \
+	  sleep 2; \
+	done
+	oc rollout status deployment/expense -n $(NAMESPACE) --timeout=5m
 
 oc-url: oc-check ## Print the app URL (generated Route host)
-	@echo "https://$$(oc get route expense -n $(NAMESPACE) -o jsonpath='{.spec.host}')"
+	@oc get route expense -n $(NAMESPACE) -o jsonpath='https://{.spec.host}{"\n"}'
