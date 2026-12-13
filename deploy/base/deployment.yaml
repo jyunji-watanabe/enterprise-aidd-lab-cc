@@ -20,18 +20,35 @@ spec:
           env:
             - name: EXPENSE_DB
               value: /data/expense.db
+          # Probe tuning: see "Health checks" in docs/openshift-deploy.md.
+          # The server listens only after migrating (and, on an empty DB, seeding) SQLite:
+          # about 1s locally, slower under the CPU limit or on a freshly attached volume.
+          # startupProbe: allows up to 60s (30 x 2s) for that. Liveness and readiness
+          # do not run until it passes, so they need no initialDelaySeconds.
+          startupProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            periodSeconds: 2
+            timeoutSeconds: 2
+            failureThreshold: 30
+          # readinessProbe: removes the pod from the Service (Route returns 503) after about
+          # 15s (3 x 5s) of failures. It never restarts the container.
           readinessProbe:
             httpGet:
               path: /api/health
               port: http
-            periodSeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 2
             failureThreshold: 3
+          # livenessProbe: restarts the container after about 30s (3 x 10s) of failures.
+          # It is slower than readiness so that a short stall is not turned into a restart.
           livenessProbe:
             httpGet:
               path: /api/health
               port: http
-            initialDelaySeconds: 10
-            periodSeconds: 20
+            periodSeconds: 10
+            timeoutSeconds: 3
             failureThreshold: 3
           volumeMounts:
             - name: data
