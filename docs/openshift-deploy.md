@@ -126,18 +126,20 @@ oc get pods -l app.kubernetes.io/name=expense -w -n <NAMESPACE>
 ```bash
 oc set probe deployment/expense --readiness --get-url=http://:8080/api/nope -n <NAMESPACE>
 sleep 30
-oc get endpointslice -l kubernetes.io/service-name=expense -n <NAMESPACE>   # 外れていれば ENDPOINTS が空
+oc get endpointslice -l kubernetes.io/service-name=expense -n <NAMESPACE> -o jsonpath='{range .items[*].endpoints[*]}{.addresses}{" ready="}{.conditions.ready}{"\n"}{end}'   # readiness 失敗中は ready=false
 curl -s -o /dev/null -w '%{http_code}\n' "$(make -s oc-url)/api/health"
 oc describe pod -l app.kubernetes.io/name=expense -n <NAMESPACE> | grep -E 'Ready|Restart Count'
 oc get events --sort-by=.lastTimestamp -n <NAMESPACE> | grep -E 'Unhealthy|Killing' | tail -5
 ```
-（`oc get endpoints` でも見られるが、v1.33 以降は deprecated の警告が出る。）
+（EndpointSlice は Ready でない Pod のアドレスも `conditions.ready: false` 付きで残すので、`oc get endpointslice` の既定の
+ENDPOINTS 列は空になるとは限らない。各エンドポイントの `ready` を見る。旧来の `oc get endpoints` は Ready の Pod だけを
+ENDPOINTS 列に出すので空になるが、v1.33 以降は deprecated の警告が出る。）
 
 観察結果：
 
 - `oc get pods -w`：古い Pod が `Terminating` → `Completed` になってから新しい Pod が作られた（`strategy: Recreate`）。
   新しい Pod は `ContainerCreating` に約 11 秒（PVC の付け替え）かかり、その後 `0/1 Running` のまま、**`RESTARTS` は 0**。
-- Service の Endpoints が空になり、Route 経由の `/api/health` は **503**（Router が転送先を持たない）。
+- `oc get endpoints expense` の ENDPOINTS 列が空になり（Ready な Pod がない）、Route 経由の `/api/health` は **503**（Router が転送先を持たない）。
 - `oc describe pod`：`Ready: False`, `ContainersReady: False`, `Restart Count: 0`。
 - イベント：`Warning  Unhealthy  Readiness probe failed: HTTP probe failed with statuscode: 404`。`Killing` は出ない。
 - **readiness の失敗は「トラフィックを止める」だけで、コンテナには手を出さない。** なお、この実験では Recreate で
