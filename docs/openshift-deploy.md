@@ -21,7 +21,7 @@ Web コンソール ──(Copy login command)──▶ dev container: oc login
 
 | ファイル | 内容 |
 |---|---|
-| `deploy/base/deployment.yaml` | 1 レプリカ・`strategy: Recreate`（SQLite は複数 Pod で共有不可）、port 8080、`/api/health` の readiness/liveness probe、PVC を `/data` にマウント |
+| `deploy/base/deployment.yaml` | 1 レプリカ・`strategy: Recreate`（SQLite は複数 Pod で共有不可）、port 8080、`/api/health` の startup/readiness/liveness probe（「Health checks」参照）、PVC を `/data` にマウント |
 | `deploy/base/pvc.yaml` | `expense-data`（RWO 1Gi、StorageClass はクラスタのデフォルト） |
 | `deploy/base/service.yaml`, `route.yaml` | Route は TLS edge・`host:` なし（OpenShift が自動生成） |
 | `deploy/overlays/sandbox/` | ImageStream・BuildConfig（クラスタ内ビルド）、リソース要求/制限、イメージトリガー、`EXPENSE_SEED=true` |
@@ -89,6 +89,100 @@ oc rollout restart deployment/expense -n <NAMESPACE>
 oc rollout status deployment/expense -n <NAMESPACE>
 ```
 再度ログインして、作成した申請が残っていることを確認する。
+
+## Health checks（probe）
+
+3 つの probe はすべて `GET /api/health`（DB を見ずに常に 200 を返す）を叩く。違いは**失敗したときに何が起きるか**。
+
+| probe | 失敗したとき | 設定値（`deploy/base/deployment.yaml`） | 判定までの時間 |
+|---|---|---|---|
+| `startupProbe` | 成功するまで readiness / liveness を止めておく。上限を超えたらコンテナを再起動 | `periodSeconds: 2`, `timeoutSeconds: 2`, `failureThreshold: 30` | 最大 60 秒待つ |
+| `readinessProbe` | Pod を Service の Endpoints から外す（Route は 503）。**再起動はしない** | `periodSeconds: 5`, `timeoutSeconds: 2`, `failureThreshold: 3` | 約 15 秒で外れる |
+| `livenessProbe` | コンテナを**再起動する**（繰り返すと `CrashLoopBackOff`） | `periodSeconds: 10`, `timeoutSeconds: 3`, `failureThreshold: 3` | 約 30 秒で再起動 |
+
+値の根拠：
+
+- **起動時間**：`serve` は SQLite のオープンとマイグレーションに加え、DB が空なら初回シード（bcrypt でユーザー 5 人分）を
+  終えてから listen を始める。ローカルで約 1 秒。Sandbox では CPU limit 500m、PVC の初回アタッチがあるため数倍かかりうる。
+- **`initialDelaySeconds` ではなく `startupProbe` を使う。** 固定の遅延は「遅い初回起動」に合わせると毎回の起動が遅くなり、
+  短くすると初回起動中に liveness が失敗して再起動ループになる。startupProbe なら 2 秒間隔で確認して、起動したらすぐ
+  readiness / liveness に引き継ぐ。60 秒の上限は実測より十分長くしてある。
+- **readiness を liveness より早くする。** 一時的に応答が詰まったときは、まずトラフィックを止める（readiness）だけにして、
+  30 秒続いてはじめて再起動する（liveness）。逆にすると、外す前に再起動してしまう。
+- **`timeoutSeconds` はデフォルトの 1 秒から 2〜3 秒に延ばす。** CPU limit でスロットリングされたときの誤検知を避けるため。
+- レプリカは 1 つなので、readiness が失敗している間は代わりの Pod がなく、アプリ全体が 503 になる。
+
+### 実験：probe をわざと失敗させる
+
+`oc set probe` は Pod テンプレートを書き換えるので、新しい Pod へのロールアウトが起き、新しい Pod で観察することになる。
+startupProbe は `/api/health` のままなので通り、その後に readiness / liveness が失敗する。
+
+ターミナルを 2 つ開き、片方で監視しておく：
+```bash
+oc get pods -l app.kubernetes.io/name=expense -w -n <NAMESPACE>
+```
+
+**実験 1（readiness）**
+```bash
+oc set probe deployment/expense --readiness --get-url=http://:8080/api/nope -n <NAMESPACE>
+sleep 30
+oc get endpointslice -l kubernetes.io/service-name=expense -n <NAMESPACE>   # 外れていれば ENDPOINTS が空
+curl -s -o /dev/null -w '%{http_code}\n' "$(make -s oc-url)/api/health"
+oc describe pod -l app.kubernetes.io/name=expense -n <NAMESPACE> | grep -E 'Ready|Restart Count'
+oc get events --sort-by=.lastTimestamp -n <NAMESPACE> | grep -E 'Unhealthy|Killing' | tail -5
+```
+（`oc get endpoints` でも見られるが、v1.33 以降は deprecated の警告が出る。）
+
+観察結果：
+
+- `oc get pods -w`：古い Pod が `Terminating` → `Completed` になってから新しい Pod が作られた（`strategy: Recreate`）。
+  新しい Pod は `ContainerCreating` に約 11 秒（PVC の付け替え）かかり、その後 `0/1 Running` のまま、**`RESTARTS` は 0**。
+- Service の Endpoints が空になり、Route 経由の `/api/health` は **503**（Router が転送先を持たない）。
+- `oc describe pod`：`Ready: False`, `ContainersReady: False`, `Restart Count: 0`。
+- イベント：`Warning  Unhealthy  Readiness probe failed: HTTP probe failed with statuscode: 404`。`Killing` は出ない。
+- **readiness の失敗は「トラフィックを止める」だけで、コンテナには手を出さない。** なお、この実験では Recreate で
+  古い Pod が先に止まるので、503 は「動いていた Pod が 15 秒後に外れた」のではなく「新しい Pod が一度も Ready にならない」ことによる。
+- `ContainerCreating` の時間は probe の開始前なので、startupProbe の 60 秒には含まれない。
+
+**実験 2（liveness）**：まず実験 1 を戻してから（下の「戻す」を参照）
+```bash
+oc set probe deployment/expense --liveness --get-url=http://:8080/api/nope -n <NAMESPACE>
+# 数分待って、oc get pods -w で RESTARTS が増えていくのを見る
+curl -s -o /dev/null -w '%{http_code}\n' "$(make -s oc-url)/api/health"
+oc describe pod -l app.kubernetes.io/name=expense -n <NAMESPACE> | grep -E 'State|Reason|Last State|Ready|Restart Count'
+oc get events --sort-by=.lastTimestamp -n <NAMESPACE> | grep -E 'Unhealthy|Killing|BackOff' | tail -8
+```
+
+観察結果：
+
+- `oc get pods -w`：コンテナが**約 30 秒ごとに再起動**され、`RESTARTS` が増え続けた。startupProbe は 1〜2 秒で通り、
+  その後 liveness が 10 秒間隔で 3 回失敗した時点で kill される（設定どおり）。
+- 5 回目の kill の後に `CrashLoopBackOff` になり、次の起動まで約 50 秒待たされた。その後も「起動 → 30 秒後に kill →
+  `CrashLoopBackOff`」を繰り返す。
+- イベントは 3 段階で出る：
+  ```
+  Warning  Unhealthy  Liveness probe failed: HTTP probe failed with statuscode: 404
+  Normal   Killing    Container expense failed liveness probe, will be restarted
+  Warning  BackOff    Back-off restarting failed container expense in pod ...
+  ```
+- `oc describe pod`（`CrashLoopBackOff` 中）：`State: Waiting / Reason: CrashLoopBackOff`、`Last State: Terminated /
+  Reason: Completed`、`Restart Count: 4`。kubelet は SIGTERM で止め、アプリはそれを受けて正常終了するので、
+  終了理由は `Error` ではなく `Completed` になる。**終了理由だけ見てもクラッシュとは分からない。イベントの `Killing ... failed liveness probe` を見る。**
+- readiness は `/api/health` のままなので、起動している間は Pod が `1/1` に戻り、Route が応答する。
+  `CrashLoopBackOff` の待ち時間中は `0/1` で、Route は **503**。実験 1（ずっと 503・再起動なし）との違いはここ。
+- **liveness の失敗は「コンテナを再起動する」。** 原因が再起動で直らない場合は再起動ループになるので、
+  liveness は readiness より緩く（遅く）しておく。
+
+**戻す**：マニフェストを適用し直すと probe が元に戻る。
+```bash
+make oc-deploy
+oc rollout status deployment/expense -n <NAMESPACE>
+```
+実験 1・2 のどちらの後も、新しい Pod は実験前と同じ ReplicaSet（同じ Pod テンプレートのハッシュ）から作られた。
+つまり Pod テンプレートは実験前とまったく同じに戻っている。実験 2 の後は、再起動 9 回・`CrashLoopBackOff` の Pod が
+止まり、新しい Pod が約 12 秒（うち `ContainerCreating` 約 10 秒）で `1/1 Running`・`RESTARTS 0` になった。
+
+Web コンソールでは Topology → expense → Pod を開き、「Events」タブで同じイベントを、「Details」で Ready / 再起動回数を確認できる。
 
 ## 30 日リセット後の再デプロイ
 
