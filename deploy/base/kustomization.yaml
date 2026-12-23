@@ -13,3 +13,16 @@ resources:
   - deployment.yaml
   - service.yaml
   - route.yaml
+# Runtime settings (read in backend/cmd/expense/main.go). Kustomize appends a content hash to
+# the name and updates the Deployment's reference, so changing a value rolls the pods.
+# Not for secrets: see "設定（ConfigMap）" in docs/openshift-deploy.md.
+configMapGenerator:
+  - name: expense-config
+    literals:
+      - EXPENSE_ADDR=:8080
+      - EXPENSE_DB=/data/expense.db
+      - EXPENSE_STATIC=/app/static
+      # Off by default: seeding creates test users with a password published in the README.
+      - EXPENSE_SEED=false
+      # Overlays whose Route serves HTTPS should set this to true.
+      - EXPENSE_SECURE_COOKIE=false

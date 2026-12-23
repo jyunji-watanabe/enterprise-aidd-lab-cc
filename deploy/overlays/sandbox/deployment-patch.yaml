@@ -11,10 +11,6 @@ spec:
     spec:
       containers:
         - name: expense
-          env:
-            # Seeds test users and sample data only when the database is empty.
-            - name: EXPENSE_SEED
-              value: "true"
           resources:
             requests:
               cpu: 50m

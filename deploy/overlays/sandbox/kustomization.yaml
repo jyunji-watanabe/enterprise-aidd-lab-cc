@@ -14,3 +14,11 @@ resources:
   - buildconfig.yaml
 patches:
   - path: deployment-patch.yaml
+configMapGenerator:
+  - name: expense-config
+    behavior: merge
+    literals:
+      # Seeds test users and sample data only when the database is empty.
+      - EXPENSE_SEED=true
+      # The Route terminates TLS, so browsers always use HTTPS.
+      - EXPENSE_SECURE_COOKIE=true

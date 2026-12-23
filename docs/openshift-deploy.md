@@ -12,7 +12,7 @@ Kustomize で `deploy/base`（環境共通）と `deploy/overlays/sandbox`（San
 Web コンソール ──(Copy login command)──▶ dev container: oc login
                                               │
                          make oc-deploy  ─────┤  Kustomize で base + overlay を合成して oc apply
-                                              │  → ImageStream, BuildConfig, PVC, Deployment, Service, Route
+                                              │  → ImageStream, BuildConfig, PVC, ConfigMap, Deployment, Service, Route
                          make oc-build   ─────┘  コミット済みのソースをアップロード
                                                   → クラスタ（amd64）で Dockerfile をビルド → expense:latest
                                                   → イメージトリガーで Deployment が自動ロールアウト
@@ -24,7 +24,8 @@ Web コンソール ──(Copy login command)──▶ dev container: oc login
 | `deploy/base/deployment.yaml` | 1 レプリカ・`strategy: Recreate`（SQLite は複数 Pod で共有不可）、port 8080、`/api/health` の startup/readiness/liveness probe（「Health checks」参照）、PVC を `/data` にマウント |
 | `deploy/base/pvc.yaml` | `expense-data`（RWO 1Gi、StorageClass はクラスタのデフォルト） |
 | `deploy/base/service.yaml`, `route.yaml` | Route は TLS edge・`host:` なし（OpenShift が自動生成） |
-| `deploy/overlays/sandbox/` | ImageStream・BuildConfig（クラスタ内ビルド）、リソース要求/制限、イメージトリガー、`EXPENSE_SEED=true` |
+| `deploy/base/kustomization.yaml` | `configMapGenerator` で ConfigMap `expense-config-<hash>` を生成（「設定（ConfigMap）」参照） |
+| `deploy/overlays/sandbox/` | ImageStream・BuildConfig（クラスタ内ビルド）、リソース要求/制限、イメージトリガー、`EXPENSE_SEED=true`・`EXPENSE_SECURE_COOKIE=true` |
 | `deploy/overlays/sandbox/local.env` | git 管理外。`NAMESPACE=...` を書く（`local.env.example` をコピー） |
 
 ## 前提
@@ -70,8 +71,10 @@ Web コンソール ──(Copy login command)──▶ dev container: oc login
   アカウントや公開イメージも不要。GitHub からのビルド + Webhook は #6 で扱う。
 - **ImageStream / BuildConfig は overlay 側に置く。** ROSA ではビルド済みイメージをレジストリから取得する可能性が
   高いため、base はイメージの出どころに依存させない。
-- **`EXPENSE_SEED=true` のままにする。** シードは DB が空（ユーザー 0 件）のときだけ実行されるので、
-  再起動や再デプロイでデータが上書きされることはない。
+- **Sandbox では初回デプロイ後も `EXPENSE_SEED=true` のままにする。** シードは DB が空（ユーザー 0 件）のときだけ
+  実行されるので、再起動や再デプロイでデータが上書きされることはない。ユーザー登録機能がないため、30 日リセットで
+  DB が空になったときにシードがないと誰もログインできない。
+  一方 **base は `false`**。シードは README に公開しているパスワードのユーザーを作るので、必要な overlay だけが有効にする。
 - **namespace はコミットしない。** `oc apply -k ... -n <NAMESPACE>` で渡す（Makefile は `local.env` から読む）。
 - **ランダム UID への対応。** OpenShift は任意の UID・グループ 0 でコンテナを起動する。`Dockerfile` で `/data` を
   `app:0`・`775` にしているので、PVC 上に `expense.db` を作成できる。確認方法：
@@ -79,7 +82,68 @@ Web コンソール ──(Copy login command)──▶ dev container: oc login
   oc exec deploy/expense -n <NAMESPACE> -- id          # uid=1000xxxxxx gid=0(root) ...
   oc exec deploy/expense -n <NAMESPACE> -- ls -l /data # expense.db がある
   ```
-- Secure cookie の有効化と ConfigMap 化は #4 で扱う。
+
+## 設定（ConfigMap）
+
+`EXPENSE_*` の設定はすべて ConfigMap に置き、Deployment は `envFrom` で読み込む（Deployment に値は書かない）。
+base の値を overlay が `behavior: merge` で上書きする。
+
+| 変数 | base | sandbox | 内容 |
+|---|---|---|---|
+| `EXPENSE_ADDR` | `:8080` | 〃 | listen アドレス。変えるなら `containerPort` と Service も合わせる |
+| `EXPENSE_DB` | `/data/expense.db` | 〃 | SQLite ファイル（PVC のマウント先） |
+| `EXPENSE_STATIC` | `/app/static` | 〃 | イメージ内のフロントエンドの場所 |
+| `EXPENSE_SEED` | `false` | `true` | DB が空のときだけテストユーザーとサンプルを投入（理由は「設計上の判断」） |
+| `EXPENSE_SECURE_COOKIE` | `false` | `true` | セッション Cookie に `Secure` を付ける |
+
+- **`Secure` を明示的に有効にする理由**：TLS は Route（edge）で終端し、Pod には平文 HTTP で届く。アプリからは HTTPS かどうか
+  分からないので、設定で伝える。
+- **値を変えると Pod が入れ替わる理由**：`envFrom` の環境変数はコンテナ起動時にしか読まれず、ConfigMap を直接編集しても
+  動作中の Pod には反映されない。`configMapGenerator` は内容のハッシュを名前に付けるので、値を変えると名前が変わり、
+  Deployment の参照（Pod テンプレート）も変わってロールアウトが起きる。
+- **`oc edit configmap` で直接変えない。** 名前が変わらないためロールアウトが起きず、git ともずれる。
+- 古い ConfigMap は自動では消えない（`oc rollout undo` で戻るときに使われる）。不要になったら
+  `oc get configmap -l app.kubernetes.io/name=expense -n <NAMESPACE>` で確認して削除する。
+- **機密情報は ConfigMap に入れない。** このアプリにはまだ本当の機密情報がない。必要になったら git の外で `Secret` を作り
+  （`oc create secret ...`）、Deployment から参照する。値は決してコミットしない（`configMapGenerator` のリテラルは
+  public リポジトリに残る）。
+
+### 確認 1：Secure cookie
+
+ブラウザで Route の URL を開いてログインし、開発者ツール → Application（Firefox は Storage）→ Cookies で
+`expense_session` の `Secure` と `HttpOnly` にチェックが付いていることを確認する。コマンドでも確認できる（値は伏せて表示）：
+```bash
+curl -s -o /dev/null -D - -X POST "$(make -s oc-url)/api/auth/login" \
+  -H 'Content-Type: application/json' -d '{"userId":"employee1","password":"Passw0rd!"}' \
+  | grep -i '^set-cookie' | sed -E 's/(expense_session=)[^;]+/\1<TOKEN>/'
+```
+
+観察結果：Route 経由の HTTPS でログインでき、`expense_session` の `Secure` と `HttpOnly` はどちらも有効だった。
+
+### 確認 2：ConfigMap の変更で Pod が入れ替わる
+
+`EXPENSE_SEED` は DB にデータがあれば影響がないので、これで試す。
+```bash
+oc get deployment expense -n <NAMESPACE> -o jsonpath='{.spec.template.spec.containers[0].envFrom[0].configMapRef.name}{"\n"}'
+oc exec deploy/expense -n <NAMESPACE> -- env | grep EXPENSE_
+# deploy/overlays/sandbox/kustomization.yaml の EXPENSE_SEED を false に変える（コミットしない）
+make oc-deploy
+oc rollout status deployment/expense -n <NAMESPACE>
+# 上の 2 つのコマンドを再実行：ConfigMap 名のハッシュが変わり、EXPENSE_SEED=false になっている
+git restore deploy/overlays/sandbox/kustomization.yaml && make oc-deploy   # 元に戻す
+```
+`make oc-deploy` は値を変えなくてもロールアウトを 1 回起こす（「既知の問題」参照）ので、Pod が入れ替わったことだけでは
+証拠にならない。ConfigMap 名と Pod 内の環境変数で判断する。
+
+観察結果：
+
+| | Deployment が参照する ConfigMap | Pod 内の `EXPENSE_SEED` |
+|---|---|---|
+| 変更前 | `expense-config-6gbh4kb725` | `true` |
+| 変更後 | `expense-config-kt57ftcbd2` | `false` |
+
+ハッシュは ConfigMap の内容だけで決まるので、適用前に `kubectl kustomize deploy/overlays/sandbox | grep expense-config` で
+同じ名前を確認できる。
 
 ## データの永続性の確認
 

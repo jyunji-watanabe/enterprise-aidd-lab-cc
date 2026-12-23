@@ -17,9 +17,10 @@ spec:
           ports:
             - name: http
               containerPort: 8080
-          env:
-            - name: EXPENSE_DB
-              value: /data/expense.db
+          # All EXPENSE_* settings come from the generated ConfigMap (kustomization.yaml).
+          envFrom:
+            - configMapRef:
+                name: expense-config
           # Probe tuning: see "Health checks" in docs/openshift-deploy.md.
           # The server listens only after migrating (and, on an empty DB, seeding) SQLite:
           # about 1s locally, slower under the CPU limit or on a freshly attached volume.
