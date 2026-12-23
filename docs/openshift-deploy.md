@@ -118,6 +118,8 @@ curl -s -o /dev/null -D - -X POST "$(make -s oc-url)/api/auth/login" \
   | grep -i '^set-cookie' | sed -E 's/(expense_session=)[^;]+/\1<TOKEN>/'
 ```
 
+観察結果：Route 経由の HTTPS でログインでき、`expense_session` の `Secure` と `HttpOnly` はどちらも有効だった。
+
 ### 確認 2：ConfigMap の変更で Pod が入れ替わる
 
 `EXPENSE_SEED` は DB にデータがあれば影響がないので、これで試す。
@@ -132,6 +134,16 @@ git restore deploy/overlays/sandbox/kustomization.yaml && make oc-deploy   # 元
 ```
 `make oc-deploy` は値を変えなくてもロールアウトを 1 回起こす（「既知の問題」参照）ので、Pod が入れ替わったことだけでは
 証拠にならない。ConfigMap 名と Pod 内の環境変数で判断する。
+
+観察結果：
+
+| | Deployment が参照する ConfigMap | Pod 内の `EXPENSE_SEED` |
+|---|---|---|
+| 変更前 | `expense-config-6gbh4kb725` | `true` |
+| 変更後 | `expense-config-kt57ftcbd2` | `false` |
+
+ハッシュは ConfigMap の内容だけで決まるので、適用前に `kubectl kustomize deploy/overlays/sandbox | grep expense-config` で
+同じ名前を確認できる。
 
 ## データの永続性の確認
 
