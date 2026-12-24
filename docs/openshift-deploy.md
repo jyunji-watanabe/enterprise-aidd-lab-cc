@@ -129,7 +129,7 @@ curl -s -o /dev/null -D - -X POST "$(make -s oc-url)/api/auth/login" \
 `EXPENSE_SEED` は DB にデータがあれば影響がないので、これで試す。
 ```bash
 oc get deployment expense -n <NAMESPACE> -o jsonpath='{.spec.template.spec.containers[0].envFrom[0].configMapRef.name}{"\n"}'
-oc exec deploy/expense -n <NAMESPACE> -- env | grep EXPENSE_
+oc exec deploy/expense -n <NAMESPACE> -- printenv EXPENSE_SEED   # env 全体は表示しない（EXPENSE_BATCH_TOKEN が出るため）
 # deploy/overlays/sandbox/kustomization.yaml の EXPENSE_SEED を false に変える（コミットしない）
 make oc-deploy
 oc rollout status deployment/expense -n <NAMESPACE>

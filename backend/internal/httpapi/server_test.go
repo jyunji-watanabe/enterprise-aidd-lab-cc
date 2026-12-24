@@ -180,11 +180,18 @@ func TestBatchToken(t *testing.T) {
 			t.Errorf("%s: got %d want %d (%s)", tc.name, code, tc.want, body)
 		}
 	}
-	// The run is attributed to the system actor, and the admin session still works.
+	// Only the valid call ran the batch, and it is attributed to the system actor.
 	admin := login(t, ts, "admin1")
-	if _, body := admin.call("GET", "/api/admin/audit-logs", nil); !strings.Contains(body, `"system"`) {
-		t.Errorf("token run not audited as system: %s", body)
+	var logs struct {
+		Items []struct {
+			ActorID string `json:"actorId"`
+		} `json:"items"`
 	}
+	admin.json("GET", "/api/admin/audit-logs?action="+service.AuditBatchReminder, nil, 200, &logs)
+	if len(logs.Items) != 1 || logs.Items[0].ActorID != service.SystemActor.UserID {
+		t.Errorf("batch audit entries: got %+v, want exactly one by %q", logs.Items, service.SystemActor.UserID)
+	}
+	// An admin session can still run the batch.
 	admin.json("POST", batch, nil, 200, nil)
 
 	// Without a configured token, no bearer value is accepted.
