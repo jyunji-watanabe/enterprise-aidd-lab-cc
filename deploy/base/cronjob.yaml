@@ -1,0 +1,46 @@
+# Runs the reminder batch by calling the app over HTTP, so that only the app process opens
+# SQLite and this pod does not need the RWO volume. See "リマインドバッチ（CronJob）" in
+# docs/openshift-deploy.md for the rejected options.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: expense-remind
+spec:
+  schedule: "0 9 * * 1-5" # weekdays 09:00
+  timeZone: Asia/Tokyo
+  concurrencyPolicy: Forbid
+  # Skip a run that could not start within an hour instead of sending reminders late.
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      # Retries cover an app that is restarting (Recreate leaves a gap on every rollout).
+      backoffLimit: 3
+      activeDeadlineSeconds: 600
+      template:
+        metadata:
+          labels:
+            # Keeps these pods out of the Service, which selects component=web.
+            app.kubernetes.io/component: batch
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          containers:
+            - name: remind
+              image: expense:latest
+              env:
+                # Created outside git: see docs/openshift-deploy.md.
+                - name: EXPENSE_BATCH_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: expense-batch
+                      key: token
+              command: ["/bin/sh", "-c"]
+              # wget exits non-zero on an HTTP error status, which fails the Job.
+              args:
+                - >-
+                  exec wget -T 60 -O -
+                  --header "Authorization: Bearer $EXPENSE_BATCH_TOKEN"
+                  --post-data ''
+                  http://expense:8080/api/admin/batch/reminders

@@ -191,7 +191,7 @@ frontend/
 | POST/PUT/DELETE | `/api/accounts…`, `/api/departments…`, `/api/users…`（GET `/api/users` 含む） | Admin |
 | GET | `/api/admin/audit-logs`, `/api/admin/audit-logs/verify` | Admin |
 | GET | `/api/admin/exports/settled.csv?from=YYYY-MM-DD&to=YYYY-MM-DD` | Admin |
-| POST / GET | `/api/admin/batch/reminders` | Admin |
+| POST / GET | `/api/admin/batch/reminders` | Admin（POST は `EXPENSE_BATCH_TOKEN` の Bearer トークンでも可） |
 
 ---
 
@@ -205,4 +205,4 @@ frontend/
 - **摘要50文字**は前後の空白を除いた文字数（Unicode コードポイント数）で判定します。
 - 勘定科目の**上限金額**は1明細あたりの上限として提出時に検証し、**無効な科目**は提出不可です。使用中の科目・所属者のいる部門・申請のあるユーザーは削除できません（科目は無効化で対応）。
 - PDF は「印刷用HTMLレイアウト」方式です（ブラウザの印刷→PDF保存。E2E で `page.pdf()` による生成も確認）。
-- バッチは「最終ステータス変更から7日以上」経過した SUBMITTED / APPROVED_BY_MGR を対象に、SUBMITTED は同部門の Manager、APPROVED_BY_MGR は Admin 宛てのリマインドを記録します（定期実行は cron 等から `expense remind` を呼び出す想定）。
+- バッチは「最終ステータス変更から7日以上」経過した SUBMITTED / APPROVED_BY_MGR を対象に、SUBMITTED は同部門の Manager、APPROVED_BY_MGR は Admin 宛てのリマインドを記録します（OpenShift での定期実行は CronJob。[docs/openshift-deploy.md](docs/openshift-deploy.md) 参照）。

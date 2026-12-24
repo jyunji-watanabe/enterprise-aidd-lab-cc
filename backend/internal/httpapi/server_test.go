@@ -23,6 +23,11 @@ import (
 
 func newServer(t *testing.T) *httptest.Server {
 	t.Helper()
+	return newServerWith(t, httpapi.Options{})
+}
+
+func newServerWith(t *testing.T, opts httpapi.Options) *httptest.Server {
+	t.Helper()
 	ctx := context.Background()
 	st, err := store.Open(ctx, ":memory:")
 	if err != nil {
@@ -35,7 +40,7 @@ func newServer(t *testing.T) *httptest.Server {
 	if err := seed.Run(ctx, svc); err != nil {
 		t.Fatal(err)
 	}
-	ts := httptest.NewServer(httpapi.New(svc, logger, httpapi.Options{}).Handler())
+	ts := httptest.NewServer(httpapi.New(svc, logger, opts).Handler())
 	t.Cleanup(ts.Close)
 	return ts
 }
@@ -143,6 +148,59 @@ func TestAdminEndpointsForbiddenForNonAdmins(t *testing.T) {
 	admin := login(t, ts, "admin1")
 	admin.json("GET", "/api/users", nil, 200, nil)
 	admin.json("GET", "/api/admin/audit-logs", nil, 200, nil)
+}
+
+func TestBatchToken(t *testing.T) {
+	const batch = "/api/admin/batch/reminders"
+	post := func(ts *httptest.Server, method, path, auth string) (int, string) {
+		req, _ := http.NewRequest(method, ts.URL+path, nil)
+		req.Header.Set("Authorization", auth)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+
+	ts := newServerWith(t, httpapi.Options{BatchToken: "s3cret"})
+	for _, tc := range []struct {
+		name, method, path, auth string
+		want                     int
+	}{
+		{"valid token", "POST", batch, "Bearer s3cret", 200},
+		{"wrong token", "POST", batch, "Bearer wrong", 401},
+		{"empty token", "POST", batch, "Bearer ", 401},
+		{"no token", "POST", batch, "", 401},
+		{"token does not list reminders", "GET", batch, "Bearer s3cret", 401},
+		{"token does not open other admin APIs", "GET", "/api/users", "Bearer s3cret", 401},
+	} {
+		if code, body := post(ts, tc.method, tc.path, tc.auth); code != tc.want {
+			t.Errorf("%s: got %d want %d (%s)", tc.name, code, tc.want, body)
+		}
+	}
+	// Only the valid call ran the batch, and it is attributed to the system actor.
+	admin := login(t, ts, "admin1")
+	var logs struct {
+		Items []struct {
+			ActorID string `json:"actorId"`
+		} `json:"items"`
+	}
+	admin.json("GET", "/api/admin/audit-logs?action="+service.AuditBatchReminder, nil, 200, &logs)
+	if len(logs.Items) != 1 || logs.Items[0].ActorID != service.SystemActor.UserID {
+		t.Errorf("batch audit entries: got %+v, want exactly one by %q", logs.Items, service.SystemActor.UserID)
+	}
+	// An admin session can still run the batch.
+	admin.json("POST", batch, nil, 200, nil)
+
+	// Without a configured token, no bearer value is accepted.
+	off := newServer(t)
+	for _, auth := range []string{"Bearer ", "Bearer s3cret"} {
+		if code, _ := post(off, "POST", batch, auth); code != 401 {
+			t.Errorf("token disabled, %q: got %d want 401", auth, code)
+		}
+	}
 }
 
 type expense struct {

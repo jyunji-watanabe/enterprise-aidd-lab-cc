@@ -1,4 +1,4 @@
-# Holds the SQLite database (/data/expense.db). RWO: only one pod may mount it.
+# Holds the SQLite database (/data/expense.db). RWO: only one node may mount it at a time.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

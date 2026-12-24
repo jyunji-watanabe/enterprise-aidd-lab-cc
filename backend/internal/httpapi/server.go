@@ -3,6 +3,8 @@ package httpapi
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -31,6 +33,7 @@ type Server struct {
 	logger       *slog.Logger
 	staticDir    string
 	secureCookie bool
+	batchToken   string
 }
 
 // Options configures the server.
@@ -39,11 +42,14 @@ type Options struct {
 	StaticDir string
 	// SecureCookie sets the Secure flag on the session cookie (enable behind HTTPS).
 	SecureCookie bool
+	// BatchToken, if set, is accepted as a bearer token on the batch endpoint
+	// (for schedulers, which have no session). It grants nothing else.
+	BatchToken string
 }
 
 // New builds the server.
 func New(svc *service.Service, logger *slog.Logger, opts Options) *Server {
-	return &Server{svc: svc, logger: logger, staticDir: opts.StaticDir, secureCookie: opts.SecureCookie}
+	return &Server{svc: svc, logger: logger, staticDir: opts.StaticDir, secureCookie: opts.SecureCookie, batchToken: opts.BatchToken}
 }
 
 type ctxKey int
@@ -94,7 +100,7 @@ func (s *Server) Handler() http.Handler {
 	route("GET /api/admin/audit-logs", s.listAuditLogs)
 	route("GET /api/admin/audit-logs/verify", s.verifyAuditLogs)
 	route("GET /api/admin/exports/settled.csv", s.exportSettledCSV)
-	route("POST /api/admin/batch/reminders", s.runReminders)
+	mux.Handle("POST /api/admin/batch/reminders", s.batchAuthed(s.runReminders))
 	route("GET /api/admin/batch/reminders", s.listReminders)
 
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
@@ -130,6 +136,36 @@ func (s *Server) authed(h authedHandler) http.Handler {
 			s.writeServiceError(w, r, err)
 		}
 	})
+}
+
+// batchAuthed accepts the batch token as "Authorization: Bearer ..." and runs h
+// as the system actor. Requests without that header use the normal session.
+func (s *Server) batchAuthed(h authedHandler) http.Handler {
+	session := s.authed(h)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok {
+			session.ServeHTTP(w, r)
+			return
+		}
+		if !s.validBatchToken(token) {
+			s.logger.Warn("batch token rejected", "path", r.URL.Path, "configured", s.batchToken != "")
+			s.writeServiceError(w, r, domain.ErrUnauthenticated)
+			return
+		}
+		if err := h(w, r, service.SystemActor); err != nil {
+			s.writeServiceError(w, r, err)
+		}
+	})
+}
+
+// validBatchToken compares in constant time; hashing first hides the length too.
+func (s *Server) validBatchToken(token string) bool {
+	if s.batchToken == "" {
+		return false
+	}
+	got, want := sha256.Sum256([]byte(token)), sha256.Sum256([]byte(s.batchToken))
+	return subtle.ConstantTimeCompare(got[:], want[:]) == 1
 }
 
 // sameOrigin is a CSRF defence in addition to the SameSite=Strict cookie:
