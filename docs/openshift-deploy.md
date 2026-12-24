@@ -12,7 +12,7 @@ Kustomize で `deploy/base`（環境共通）と `deploy/overlays/sandbox`（San
 Web コンソール ──(Copy login command)──▶ dev container: oc login
                                               │
                          make oc-deploy  ─────┤  Kustomize で base + overlay を合成して oc apply
-                                              │  → ImageStream, BuildConfig, PVC, ConfigMap, Deployment, Service, Route
+                                              │  → ImageStream, BuildConfig, PVC, ConfigMap, Deployment, Service, Route, CronJob
                          make oc-build   ─────┘  コミット済みのソースをアップロード
                                                   → クラスタ（amd64）で Dockerfile をビルド → expense:latest
                                                   → イメージトリガーで Deployment が自動ロールアウト
@@ -24,6 +24,7 @@ Web コンソール ──(Copy login command)──▶ dev container: oc login
 | `deploy/base/deployment.yaml` | 1 レプリカ・`strategy: Recreate`（SQLite は複数 Pod で共有不可）、port 8080、`/api/health` の startup/readiness/liveness probe（「Health checks」参照）、PVC を `/data` にマウント |
 | `deploy/base/pvc.yaml` | `expense-data`（RWO 1Gi、StorageClass はクラスタのデフォルト） |
 | `deploy/base/service.yaml`, `route.yaml` | Route は TLS edge・`host:` なし（OpenShift が自動生成） |
+| `deploy/base/cronjob.yaml` | 平日 9:00 にリマインドバッチを実行（「リマインドバッチ（CronJob）」参照） |
 | `deploy/base/kustomization.yaml` | `configMapGenerator` で ConfigMap `expense-config-<hash>` を生成（「設定（ConfigMap）」参照） |
 | `deploy/overlays/sandbox/` | ImageStream・BuildConfig（クラスタ内ビルド）、リソース要求/制限、イメージトリガー、`EXPENSE_SEED=true`・`EXPENSE_SECURE_COOKIE=true` |
 | `deploy/overlays/sandbox/local.env` | git 管理外。`NAMESPACE=...` を書く（`local.env.example` をコピー） |
@@ -45,19 +46,23 @@ Web コンソール ──(Copy login command)──▶ dev container: oc login
    cp deploy/overlays/sandbox/local.env.example deploy/overlays/sandbox/local.env
    oc project -q          # 表示された名前を local.env の NAMESPACE= に書く
    ```
-3. **マニフェストを適用**：
+3. **バッチ用トークンの Secret を作る**（git の外で作り、値は表示も保存もしない）：
+   ```bash
+   oc create secret generic expense-batch --from-literal=token="$(openssl rand -hex 32)" -n <NAMESPACE>
+   ```
+4. **マニフェストを適用**：
    ```bash
    make oc-deploy         # = oc apply -k deploy/overlays/sandbox -n <NAMESPACE>
    ```
    この時点ではイメージがまだ無いので Pod は `ImagePullBackOff` になるが、次のビルドで解消する。
    適用前に中身を確認したいときは `kubectl kustomize deploy/overlays/sandbox`。
-4. **イメージをビルド**：
+5. **イメージをビルド**：
    ```bash
    make oc-build          # = oc start-build expense --from-repo=. --follow + rollout status
    ```
    `--from-repo=.` は **コミット済みの HEAD** だけをアップロードする（`node_modules` 等は送られない）。
    未コミットの変更は含まれないので、先にコミットすること。
-5. **動作確認**：`make oc-url` で表示された URL をブラウザで開き、シード済みアカウント
+6. **動作確認**：`make oc-url` で表示された URL をブラウザで開き、シード済みアカウント
    （例: `employee1` / `Passw0rd!`、一覧は README の「テスト用ログインアカウント」）でログインする。
 
 コードを変更した後は `make oc-build` だけでよい（ビルド完了でイメージトリガーが Deployment を更新する）。
@@ -104,9 +109,8 @@ base の値を overlay が `behavior: merge` で上書きする。
 - **`oc edit configmap` で直接変えない。** 名前が変わらないためロールアウトが起きず、git ともずれる。
 - 古い ConfigMap は自動では消えない（`oc rollout undo` で戻るときに使われる）。不要になったら
   `oc get configmap -l app.kubernetes.io/name=expense -n <NAMESPACE>` で確認して削除する。
-- **機密情報は ConfigMap に入れない。** このアプリにはまだ本当の機密情報がない。必要になったら git の外で `Secret` を作り
-  （`oc create secret ...`）、Deployment から参照する。値は決してコミットしない（`configMapGenerator` のリテラルは
-  public リポジトリに残る）。
+- **機密情報は ConfigMap に入れない。** `EXPENSE_BATCH_TOKEN` は git の外で作る `Secret`（`expense-batch`）から読む。
+  値は決してコミットしない（`configMapGenerator` のリテラルは public リポジトリに残る）。
 
 ### 確認 1：Secure cookie
 
@@ -144,6 +148,48 @@ git restore deploy/overlays/sandbox/kustomization.yaml && make oc-deploy   # 元
 
 ハッシュは ConfigMap の内容だけで決まるので、適用前に `kubectl kustomize deploy/overlays/sandbox | grep expense-config` で
 同じ名前を確認できる。
+
+## リマインドバッチ（CronJob）
+
+CronJob `expense-remind` が平日 9:00（Asia/Tokyo）に `POST /api/admin/batch/reminders` を Service 経由で呼び、
+**アプリのプロセスがバッチを実行する**。ジョブの Pod は SQLite にも PVC にも触れない。
+
+### 設計判断：SQLite のデータにどう届くか
+
+PVC `expense-data` は `ReadWriteOnce`（同時に 1 つの**ノード**からだけマウントできる）を要求している。
+
+| 案 | 長所 | 短所 |
+|---|---|---|
+| 1. CronJob が同じ PVC をマウントして `expense remind` を実行 | アプリの変更も Secret も不要 | アプリと同じノードに置く pod affinity が必須。2 つのプロセスが 1 つの SQLite ファイルに書く（同じノードなら SQLite のロックで直列化されるが、WAL はノードをまたげない） |
+| **2. CronJob がアプリの HTTP エンドポイントを呼ぶ（採用）** | SQLite を開くのはアプリだけ。ジョブはどのノードでも動く。DB を PostgreSQL 等に変えてもジョブはそのまま | 認証用のトークン（Secret）と小さなコード変更が必要。アプリが停止中だと失敗する |
+| 3. `expense serve` の中にスケジューラを持つ | ストレージも認証も問題にならない | スケジュール・履歴・手動実行・失敗の検知を自前で作ることになる。レプリカを増やすと重複実行する |
+
+- **認証**：`Authorization: Bearer <TOKEN>` を Secret `expense-batch` の値と比較する。使えるのはこの POST だけで、他の管理 API には
+  使えない。Route からも届くエンドポイントなので、推測できない長さの乱数にする。監査ログの実行者は `system` になる。
+- **Secret がない場合**：アプリは起動する（`optional: true`。トークンでの実行だけが無効）。ジョブは
+  `CreateContainerConfigError` になり、10 分（`activeDeadlineSeconds`）で失敗する。
+- **トークンの変更**：環境変数はコンテナ起動時にしか読まれないので、Secret を作り直した後に
+  `oc rollout restart deployment/expense -n <NAMESPACE>` が必要。
+- **`concurrencyPolicy: Forbid`**：前回の実行が残っている間は次を始めない。履歴は成功・失敗とも 3 件残す。
+- **再試行（`backoffLimit: 3`）**：`Recreate` のロールアウト中はアプリが一時的に止まるため。バッチは 1 トランザクションなので
+  途中までの記録は残らないが、完了後に応答だけが失われた場合は再試行でリマインドが重複しうる。
+- **Sandbox の 12 時間制限**：Sandbox は、起動から 12 時間たった Pod を（使用中かどうかに関係なく）止め、Deployment を
+  0 レプリカにする。CronJob はその間も予定どおりジョブを作るが、呼び先がないので再試行の後 `Failed` になる（アプリは起動しない）。
+  `make oc-deploy` か `oc scale deployment/expense --replicas=1 -n <NAMESPACE>` で再開する。失敗した回は後から実行されないが、
+  バッチは毎回 7 日以上待っている申請をすべて対象にするので、次に成功した回で拾われる。
+- **Service の selector に `app.kubernetes.io/component: web` を加えている理由**：共通ラベルはジョブの Pod にも付くので、
+  これがないと Service がジョブの Pod にもトラフィックを送ってしまう。
+
+### 確認：手動で 1 回実行する
+
+```bash
+oc create job --from=cronjob/expense-remind remind-manual-1 -n <NAMESPACE>
+oc wait --for=condition=complete job/remind-manual-1 --timeout=2m -n <NAMESPACE>
+oc logs job/remind-manual-1 -n <NAMESPACE>                          # 結果の JSON（targets, reminders）
+oc logs deploy/expense -n <NAMESPACE> | grep 'DUMMY MAIL'           # アプリ側のダミーメール
+oc delete job remind-manual-1 -n <NAMESPACE>                        # 後片付け
+```
+アプリでは `admin1` でログインし、「帳票・バッチ」のリマインド履歴と「監査ログ」（実行者 `system`）で確認できる。
 
 ## データの永続性の確認
 
@@ -252,7 +298,7 @@ Web コンソールでは Topology → expense → Pod を開き、「Events」�
 
 ## 30 日リセット後の再デプロイ
 
-Sandbox がリセットされるとリソースもデータも消える。上の「初回デプロイ」の 1〜5 をそのまま繰り返す
+Sandbox がリセットされるとリソースもデータも消える。上の「初回デプロイ」の 1〜6 をそのまま繰り返す
 （新しいトークンでログインし直し、namespace が変わっていれば `local.env` を更新する）。DB は空から再シードされる。
 
 ## 既知の問題・トラブルシューティング

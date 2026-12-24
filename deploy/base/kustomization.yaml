@@ -13,6 +13,7 @@ resources:
   - deployment.yaml
   - service.yaml
   - route.yaml
+  - cronjob.yaml
 # Runtime settings (read in backend/cmd/expense/main.go). Kustomize appends a content hash to
 # the name and updates the Deployment's reference, so changing a value rolls the pods.
 # Not for secrets: see "設定（ConfigMap）" in docs/openshift-deploy.md.

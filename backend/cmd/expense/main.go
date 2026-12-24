@@ -106,7 +106,12 @@ func run(args []string, logger *slog.Logger) error {
 				logger.Info("seeded initial data", "db", *dbPath)
 			}
 		}
-		return serve(ctx, svc, logger, *addr, httpapi.Options{StaticDir: *static, SecureCookie: *secure})
+		return serve(ctx, svc, logger, *addr, httpapi.Options{
+			StaticDir:    *static,
+			SecureCookie: *secure,
+			// Env only: a flag would expose the token in the process list.
+			BatchToken: os.Getenv("EXPENSE_BATCH_TOKEN"),
+		})
 	default:
 		return usage()
 	}

@@ -3,6 +3,9 @@ kind: Service
 metadata:
   name: expense
 spec:
+  # Added to the common labels (kustomization.yaml): the CronJob's pods carry those too.
+  selector:
+    app.kubernetes.io/component: web
   ports:
     - name: http
       port: 8080
