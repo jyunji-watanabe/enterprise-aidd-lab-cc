@@ -157,6 +157,16 @@ CronJob `expense-remind` が平日 9:00（Asia/Tokyo）に `POST /api/admin/batc
 ### 設計判断：SQLite のデータにどう届くか
 
 PVC `expense-data` は `ReadWriteOnce`（同時に 1 つの**ノード**からだけマウントできる）を要求している。
+Sandbox で確認した結果（2026-12）：
+
+| 項目 | 値 |
+|---|---|
+| PVC | `Bound`、1Gi、アクセスモード `RWO` |
+| StorageClass | `gp3`（クラスタのデフォルト）、provisioner `ebs.csi.aws.com`（AWS EBS）、`WaitForFirstConsumer`、`Delete` |
+| 他の StorageClass | `gp2`, `gp2-csi`, `gp3-csi`（いずれも EBS）、`efs-sc`（AWS EFS） |
+
+EBS は 1 つのノードに接続するディスクなので、別のノードに置かれたジョブの Pod からはマウントできない。EFS なら複数ノードから
+マウントできるが、NFS なので SQLite の WAL は使えず、解決策にならない。
 
 | 案 | 長所 | 短所 |
 |---|---|---|
@@ -190,6 +200,8 @@ oc logs deploy/expense -n <NAMESPACE> | grep 'DUMMY MAIL'           # アプリ�
 oc delete job remind-manual-1 -n <NAMESPACE>                        # 後片付け
 ```
 アプリでは `admin1` でログインし、「帳票・バッチ」のリマインド履歴と「監査ログ」（実行者 `system`）で確認できる。
+
+観察結果：手動実行のジョブは完了し、アプリのリマインド履歴と監査ログ（実行者 `system`）の両方に記録された。
 
 ## データの永続性の確認
 
