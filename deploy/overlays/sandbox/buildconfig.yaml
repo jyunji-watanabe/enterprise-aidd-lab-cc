@@ -1,12 +1,23 @@
-# Builds the repository's Dockerfile inside the cluster (amd64 nodes) from uploaded source:
-#   oc start-build expense --from-repo=. --follow -n <NAMESPACE>   (or: make oc-build)
+# Builds the repository's Dockerfile inside the cluster (amd64 nodes).
+# A push to main on GitHub starts a build through the webhook trigger. To build a local commit
+# instead, `make oc-build` (oc start-build --from-repo=.) uploads it in place of the Git source.
 apiVersion: build.openshift.io/v1
 kind: BuildConfig
 metadata:
   name: expense
 spec:
   source:
-    type: Binary
+    type: Git
+    git:
+      uri: https://github.com/jyunji-watanabe/enterprise-aidd-lab-cc.git
+      ref: main
+  triggers:
+    # Pushes to branches other than `ref` are ignored. The Secret (key: WebHookSecretKey) is
+    # created outside git, because it is part of the webhook URL.
+    - type: GitHub
+      github:
+        secretReference:
+          name: expense-github-webhook
   strategy:
     type: Docker
     dockerStrategy:
