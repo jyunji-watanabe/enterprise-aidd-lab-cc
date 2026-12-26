@@ -16,6 +16,7 @@ Web コンソール ──(Copy login command)──▶ dev container: oc login
                          make oc-build   ─────┘  コミット済みのソースをアップロード
                                                   → クラスタ（amd64）で Dockerfile をビルド → expense:latest
                                                   → イメージトリガーで Deployment が自動ロールアウト
+GitHub の main へ push ──(Webhook)──▶ クラスタが GitHub のソースをビルド → 同じく自動ロールアウト
                          make oc-url             → 生成された Route の URL を表示
 ```
 
@@ -26,7 +27,7 @@ Web コンソール ──(Copy login command)──▶ dev container: oc login
 | `deploy/base/service.yaml`, `route.yaml` | Route は TLS edge・`host:` なし（OpenShift が自動生成） |
 | `deploy/base/cronjob.yaml` | 平日 9:00 にリマインドバッチを実行（「リマインドバッチ（CronJob）」参照） |
 | `deploy/base/kustomization.yaml` | `configMapGenerator` で ConfigMap `expense-config-<hash>` を生成（「設定（ConfigMap）」参照） |
-| `deploy/overlays/sandbox/` | ImageStream・BuildConfig（クラスタ内ビルド）、リソース要求/制限、イメージトリガー、`EXPENSE_SEED=true`・`EXPENSE_SECURE_COOKIE=true` |
+| `deploy/overlays/sandbox/` | ImageStream・BuildConfig（クラスタ内ビルド）、Webhook 用 RoleBinding、リソース要求/制限、イメージトリガー、`EXPENSE_SEED=true`・`EXPENSE_SECURE_COOKIE=true` |
 | `deploy/overlays/sandbox/local.env` | git 管理外。`NAMESPACE=...` を書く（`local.env.example` をコピー） |
 
 ## 前提
@@ -65,15 +66,17 @@ Web コンソール ──(Copy login command)──▶ dev container: oc login
 6. **動作確認**：`make oc-url` で表示された URL をブラウザで開き、シード済みアカウント
    （例: `employee1` / `Passw0rd!`、一覧は README の「テスト用ログインアカウント」）でログインする。
 
-コードを変更した後は `make oc-build` だけでよい（ビルド完了でイメージトリガーが Deployment を更新する）。
+7. **GitHub の Webhook を登録**：「GitHub からの自動ビルド（Webhook）」の「設定」を行う。
+
+コードの変更は `main` に push（PR をマージ）すれば自動で反映される。`main` に入れる前のコミットを試すときは `make oc-build`。
 マニフェストを変更した場合は `make oc-deploy`。
 
 ## 設計上の判断
 
-- **イメージはクラスタ内でビルドする（BuildConfig, Docker strategy, Binary source）。**
+- **イメージはクラスタ内でビルドする（BuildConfig, Docker strategy）。**
   Apple Silicon の Mac でビルドしたイメージは arm64 だが、Sandbox のノードは amd64 なので、そのまま push すると
   `exec format error` で起動しない。クラスタ内ビルドならローカルのアーキテクチャに関係なく、外部レジストリの
-  アカウントや公開イメージも不要。GitHub からのビルド + Webhook は #6 で扱う。
+  アカウントや公開イメージも不要。ソースは GitHub の `main`（「GitHub からの自動ビルド（Webhook）」参照）。
 - **ImageStream / BuildConfig は overlay 側に置く。** ROSA ではビルド済みイメージをレジストリから取得する可能性が
   高いため、base はイメージの出どころに依存させない。
 - **Sandbox では初回デプロイ後も `EXPENSE_SEED=true` のままにする。** シードは DB が空（ユーザー 0 件）のときだけ
@@ -87,6 +90,52 @@ Web コンソール ──(Copy login command)──▶ dev container: oc login
   oc exec deploy/expense -n <NAMESPACE> -- id          # uid=1000xxxxxx gid=0(root) ...
   oc exec deploy/expense -n <NAMESPACE> -- ls -l /data # expense.db がある
   ```
+
+## GitHub からの自動ビルド（Webhook）
+
+`main` に push すると GitHub がクラスタの Webhook を呼び、BuildConfig `expense` が GitHub の `main` をビルドする。
+新しい `expense:latest` ができると、イメージトリガーが Deployment をロールアウトする。
+
+- **匿名アクセスの許可**：GitHub は OpenShift にログインせずに呼ぶ。OpenShift 4.16 以降、匿名の Webhook 呼び出しは既定で 403 になるので、
+  `webhook-rolebinding.yaml` で `system:unauthenticated` に ClusterRole `system:webhook` を付ける（この namespace だけ）。
+  Sandbox のユーザー権限で作成できることを確認した（2026-12）。
+- **ビルドを守るのは secret**：匿名でも Webhook の URL までは届くが、URL 内の secret が一致しなければビルドは始まらない。
+  **URL 自体が機密情報**なので、コミットも、Issue / PR への貼り付けもしない。
+- **`make oc-build` も使える**：アップロードしたソースが、そのビルドに限り GitHub のソースの代わりに使われる。
+  次に `main` へ push されると `main` の内容に戻る。
+- **自動で反映されるのはイメージだけ**：`deploy/` の変更は、これまでどおり `make oc-deploy` で適用する。
+- `main` への push は、ドキュメントだけの変更でもビルドが走る。CI の結果は待たない（CI は PR のマージ前に確認する）。
+
+### 設定
+
+1. **Secret を作る**（`make oc-deploy` の前後どちらでもよい。キー名は `WebHookSecretKey` 固定）：
+   ```bash
+   oc create secret generic expense-github-webhook \
+     --from-literal=WebHookSecretKey="$(openssl rand -hex 32)" -n <NAMESPACE>
+   ```
+2. **Webhook の URL を表示する**（secret を含むので、GitHub の設定画面にだけ貼る）：
+   ```bash
+   echo "$(oc whoami --show-server)/apis/build.openshift.io/v1/namespaces/<NAMESPACE>/buildconfigs/expense/webhooks/$(oc get secret expense-github-webhook -n <NAMESPACE> -o jsonpath='{.data.WebHookSecretKey}' | base64 -d)/github"
+   ```
+3. **GitHub に登録する**：リポジトリの Settings → Webhooks → Add webhook
+
+   | 項目 | 値 |
+   |---|---|
+   | Payload URL | 2 で表示した URL |
+   | Content type | `application/json` |
+   | Secret | 空欄（OpenShift は URL 内の secret で確認する） |
+   | SSL verification | 有効のまま |
+   | Events | Just the push event |
+
+4. **届くことを確認する**：登録すると GitHub が `ping` を送る。Webhook の「Recent Deliveries」で応答が 200 ならよい（`ping` ではビルドは始まらない）。
+
+### 既存の BuildConfig（Binary source）からの移行
+
+以前の BuildConfig がある環境では、source の `binary` と `git` が衝突して `make oc-deploy` がエラーになる。一度だけ作り直す
+（ビルド履歴は消えるが、イメージと動作中のアプリには影響しない）：
+```bash
+oc delete buildconfig expense -n <NAMESPACE> && make oc-deploy
+```
 
 ## 設定（ConfigMap）
 
@@ -310,8 +359,9 @@ Web コンソールでは Topology → expense → Pod を開き、「Events」�
 
 ## 30 日リセット後の再デプロイ
 
-Sandbox がリセットされるとリソースもデータも消える。上の「初回デプロイ」の 1〜6 をそのまま繰り返す
-（新しいトークンでログインし直し、namespace が変わっていれば `local.env` を更新する）。DB は空から再シードされる。
+Sandbox がリセットされるとリソースもデータも消える。上の「初回デプロイ」の 1〜7 をそのまま繰り返す
+（新しいトークンでログインし直し、namespace が変わっていれば `local.env` を更新する。Webhook の secret も URL も変わるので、
+GitHub 側の古い Webhook は削除して登録し直す）。DB は空から再シードされる。
 
 ## 既知の問題・トラブルシューティング
 

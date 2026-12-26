@@ -37,6 +37,7 @@ export function Layout() {
       <main className="app-main">
         <Outlet />
       </main>
+      <footer className="app-footer no-print">enterprise-aidd-lab デモアプリ</footer>
     </div>
   );
 }
