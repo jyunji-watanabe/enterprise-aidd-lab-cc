@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -18,7 +19,7 @@ import (
 type fixture struct {
 	svc    *service.Service
 	ctx    context.Context
-	mail   *bytes.Buffer
+	logs   *bytes.Buffer
 	actors map[string]domain.Actor
 	acc    map[string]int64 // account code -> id
 	now    time.Time
@@ -34,15 +35,15 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	mail := &bytes.Buffer{}
-	svc := service.New(st, nil, mail)
+	logs := &bytes.Buffer{}
+	svc := service.New(st, slog.New(slog.NewTextHandler(logs, nil)))
 	svc.BcryptCost = bcrypt.MinCost
 	now := time.Date(2026, 10, 3, 9, 0, 0, 0, time.UTC)
 	svc.Now = func() time.Time { return now }
 	if err := seed.Run(ctx, svc); err != nil {
 		t.Fatal(err)
 	}
-	f := &fixture{svc: svc, ctx: ctx, mail: mail, actors: map[string]domain.Actor{}, acc: map[string]int64{}, now: now}
+	f := &fixture{svc: svc, ctx: ctx, logs: logs, actors: map[string]domain.Actor{}, acc: map[string]int64{}, now: now}
 	users, err := store.ListUsers(ctx, st.DB)
 	if err != nil {
 		t.Fatal(err)
@@ -362,8 +363,14 @@ func TestReminderBatch(t *testing.T) {
 	if !recipients["manager1"] || !recipients["admin1"] {
 		t.Fatalf("wrong recipients %v", recipients)
 	}
-	if !strings.Contains(f.mail.String(), "[DUMMY MAIL] to=manager1") {
-		t.Fatalf("dummy mail not written: %s", f.mail.String())
+	for _, want := range []string{
+		`msg="reminder batch started" run_id=` + res.RunID + " user_id=system",
+		`msg="[DUMMY MAIL]" run_id=` + res.RunID + " to=manager1",
+		`msg="reminder batch finished" run_id=` + res.RunID + " targets=2 reminders=2",
+	} {
+		if !strings.Contains(f.logs.String(), want) {
+			t.Errorf("log %q not written: %s", want, f.logs.String())
+		}
 	}
 	if f.auditCount(t, service.AuditBatchReminder) != 1 {
 		t.Fatal("batch run not audited")

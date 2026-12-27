@@ -10,7 +10,10 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -28,14 +31,19 @@ func newServer(t *testing.T) *httptest.Server {
 
 func newServerWith(t *testing.T, opts httpapi.Options) *httptest.Server {
 	t.Helper()
+	return newServerLogging(t, opts, io.Discard)
+}
+
+func newServerLogging(t *testing.T, opts httpapi.Options, logs io.Writer) *httptest.Server {
+	t.Helper()
 	ctx := context.Background()
 	st, err := store.Open(ctx, ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	svc := service.New(st, logger, io.Discard)
+	logger := slog.New(slog.NewJSONHandler(logs, nil))
+	svc := service.New(st, logger)
 	svc.BcryptCost = bcrypt.MinCost
 	if err := seed.Run(ctx, svc); err != nil {
 		t.Fatal(err)
@@ -93,6 +101,63 @@ func (c *client) json(method, path string, body any, wantCode int, out any) {
 	if out != nil {
 		if err := json.Unmarshal([]byte(resp), out); err != nil {
 			c.t.Fatalf("decode %s: %v", resp, err)
+		}
+	}
+}
+
+func TestRequestLog(t *testing.T) {
+	var logs bytes.Buffer
+	ts := newServerLogging(t, httpapi.Options{BatchToken: "s3cret-token"}, &logs)
+	c := login(t, ts, "employee1")
+	c.json("GET", "/api/expenses?q=in-query", nil, 200, nil)
+	newClient(t, ts).call("POST", "/api/auth/login", map[string]string{"userId": "typed-as-id", "password": "wrong-pass"})
+	req, _ := http.NewRequest("POST", ts.URL+"/api/admin/batch/reminders", nil)
+	req.Header.Set("Authorization", "Bearer s3cret-token")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	c.call("GET", "/api/health", nil)
+	u, _ := url.Parse(ts.URL)
+	session := c.http.Jar.Cookies(u)[0].Value
+	ts.Close() // waits for the handlers, so every record is written
+
+	type record struct {
+		Msg        string   `json:"msg"`
+		Method     string   `json:"method"`
+		Path       string   `json:"path"`
+		Status     int      `json:"status"`
+		DurationMS *float64 `json:"duration_ms"`
+		UserID     string   `json:"user_id"`
+	}
+	var got []string
+	out := logs.String()
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		var r record
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			t.Fatalf("not JSON: %s", line)
+		}
+		if r.Msg != "request" {
+			continue
+		}
+		if r.DurationMS == nil {
+			t.Errorf("no numeric duration_ms: %s", line)
+		}
+		got = append(got, strings.TrimSpace(r.Method+" "+r.Path+" "+strconv.Itoa(r.Status)+" "+r.UserID))
+	}
+	want := []string{
+		"POST /api/auth/login 200 employee1",
+		"GET /api/expenses 200 employee1",
+		"POST /api/auth/login 401",
+		"POST /api/admin/batch/reminders 200 system",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("request records:\n got %q\nwant %q", got, want)
+	}
+	for _, secret := range []string{seed.DefaultPassword, "wrong-pass", "typed-as-id", "in-query", "s3cret-token", session} {
+		if strings.Contains(out, secret) {
+			t.Errorf("log contains %q", secret)
 		}
 	}
 }
@@ -350,7 +415,7 @@ func TestSPAHandlerServesFilesAndBlocksTraversal(t *testing.T) {
 	_ = os.WriteFile(parent+"/secret.txt", []byte("SECRET"), 0o600)
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	h := httpapi.New(service.New(st, logger, io.Discard), logger, httpapi.Options{StaticDir: dist}).Handler()
+	h := httpapi.New(service.New(st, logger), logger, httpapi.Options{StaticDir: dist}).Handler()
 	get := func(path string) string {
 		req := httptest.NewRequest("GET", "/", nil)
 		req.URL.Path = path // bypass client-side cleaning to send raw traversal paths

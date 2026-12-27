@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -58,17 +57,16 @@ type Service struct {
 	Now func() time.Time
 	// Location is the business timezone used for dates in reports.
 	Location *time.Location
-	// Mailer receives the dummy reminder e-mails.
-	Mailer io.Writer
 	// BcryptCost is the cost for password hashing.
 	BcryptCost int
 	// SessionTTL is how long a login session stays valid.
 	SessionTTL time.Duration
-	Logger     *slog.Logger
+	// Logger also receives the dummy reminder e-mails.
+	Logger *slog.Logger
 }
 
 // New creates a Service with production defaults.
-func New(st *store.Store, logger *slog.Logger, mailer io.Writer) *Service {
+func New(st *store.Store, logger *slog.Logger) *Service {
 	loc, err := time.LoadLocation("Asia/Tokyo")
 	if err != nil {
 		loc = time.UTC
@@ -77,7 +75,6 @@ func New(st *store.Store, logger *slog.Logger, mailer io.Writer) *Service {
 		Store:      st,
 		Now:        time.Now,
 		Location:   loc,
-		Mailer:     mailer,
 		BcryptCost: bcrypt.DefaultCost,
 		SessionTTL: 12 * time.Hour,
 		Logger:     logger,

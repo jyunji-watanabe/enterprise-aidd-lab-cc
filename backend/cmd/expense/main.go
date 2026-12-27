@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -25,10 +26,26 @@ import (
 )
 
 func main() {
-	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	logger, err := newLogger(os.Stdout, envOr("EXPENSE_LOG_FORMAT", "text"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	if err := run(os.Args[1:], logger); err != nil {
 		logger.Error("fatal", "err", err)
 		os.Exit(1)
+	}
+}
+
+// newLogger returns a logger writing readable text (local use) or one JSON object per line (clusters).
+func newLogger(w io.Writer, format string) (*slog.Logger, error) {
+	switch format {
+	case "text":
+		return slog.New(slog.NewTextHandler(w, nil)), nil
+	case "json":
+		return slog.New(slog.NewJSONHandler(w, nil)), nil
+	default:
+		return nil, fmt.Errorf("EXPENSE_LOG_FORMAT must be text or json, got %q", format)
 	}
 }
 
@@ -54,7 +71,7 @@ func openService(ctx context.Context, dbPath string, logger *slog.Logger) (*serv
 	if err != nil {
 		return nil, nil, err
 	}
-	svc := service.New(st, logger, os.Stdout)
+	svc := service.New(st, logger)
 	return svc, func() { _ = st.Close() }, nil
 }
 
@@ -124,6 +141,8 @@ func serve(ctx context.Context, svc *service.Service, logger *slog.Logger, addr 
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      60 * time.Second,
+		// net/http reports its own errors as plain text by default.
+		ErrorLog: slog.NewLogLogger(logger.Handler(), slog.LevelError),
 	}
 	errCh := make(chan error, 1)
 	go func() {

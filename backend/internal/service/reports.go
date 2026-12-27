@@ -184,7 +184,8 @@ func (s *Service) RunReminders(ctx context.Context, actor domain.Actor, meta Met
 		Threshold: store.FormatTime(now.Add(-ReminderAge)),
 		Reminders: []store.ReminderLog{},
 	}
-	var mails []string
+	logger := s.Logger.With("run_id", res.RunID)
+	logger.Info("reminder batch started", "user_id", actor.UserID, "threshold", res.Threshold)
 	err := s.Store.WithTx(ctx, func(tx store.DBTX) error {
 		pending, err := store.ListExpenses(ctx, tx, store.ExpenseFilter{
 			Statuses:     []domain.Status{domain.StatusSubmitted, domain.StatusApprovedByMgr},
@@ -208,22 +209,19 @@ func (s *Service) RunReminders(ctx context.Context, actor domain.Actor, meta Met
 					return err
 				}
 				res.Reminders = append(res.Reminders, log)
-				mails = append(mails, fmt.Sprintf("[DUMMY MAIL] to=%s subject=\"承認待ちリマインド %s\" body=%q\n", r.ID, e.Number, msg))
 			}
 		}
 		return s.audit(ctx, tx, meta, actor.UserID, AuditBatchReminder, "batch", res.RunID, nil,
 			map[string]any{"threshold": res.Threshold, "targets": res.Targets, "reminders": len(res.Reminders)})
 	})
 	if err != nil {
+		logger.Error("reminder batch failed", "err", err)
 		return ReminderResult{}, err
 	}
-	if s.Mailer != nil {
-		for _, m := range mails {
-			if _, err := io.WriteString(s.Mailer, m); err != nil {
-				return res, err
-			}
-		}
+	for _, r := range res.Reminders {
+		logger.Info("[DUMMY MAIL]", "to", r.RecipientID, "subject", "承認待ちリマインド "+r.ExpenseNumber, "body", r.Message)
 	}
+	logger.Info("reminder batch finished", "targets", res.Targets, "reminders", len(res.Reminders))
 	return res, nil
 }
 

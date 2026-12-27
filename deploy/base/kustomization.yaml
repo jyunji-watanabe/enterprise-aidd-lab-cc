@@ -27,3 +27,5 @@ configMapGenerator:
       - EXPENSE_SEED=false
       # Overlays whose Route serves HTTPS should set this to true.
       - EXPENSE_SECURE_COOKIE=false
+      # One JSON object per line, so logs can be filtered by field (default: text).
+      - EXPENSE_LOG_FORMAT=json
