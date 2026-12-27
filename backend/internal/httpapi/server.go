@@ -57,6 +57,7 @@ type ctxKey int
 const (
 	ctxUser ctxKey = iota
 	ctxToken
+	ctxLogUser
 )
 
 type authedHandler func(w http.ResponseWriter, r *http.Request, actor domain.Actor) error
@@ -126,6 +127,7 @@ func (s *Server) authed(h authedHandler) http.Handler {
 			s.writeServiceError(w, r, err)
 			return
 		}
+		setLogUser(r, user.ID)
 		if r.Method != http.MethodGet && !sameOrigin(r) {
 			writeError(w, http.StatusForbidden, "cross-origin request rejected", nil)
 			return
@@ -153,6 +155,7 @@ func (s *Server) batchAuthed(h authedHandler) http.Handler {
 			s.writeServiceError(w, r, domain.ErrUnauthenticated)
 			return
 		}
+		setLogUser(r, service.SystemActor.UserID)
 		if err := h(w, r, service.SystemActor); err != nil {
 			s.writeServiceError(w, r, err)
 		}
@@ -202,14 +205,37 @@ func (r *statusRecorder) WriteHeader(code int) {
 	r.ResponseWriter.WriteHeader(code)
 }
 
+// setLogUser adds the authenticated user to the request's log record. requestLogger runs
+// before authentication, so it passes down a pointer to fill in.
+func setLogUser(r *http.Request, id string) {
+	if p, ok := r.Context().Value(ctxLogUser).(*string); ok {
+		*p = id
+	}
+}
+
+// requestLogger writes one record per API request. Never log headers, bodies or query
+// strings here: they can hold passwords, session cookies and the batch token.
 func (s *Server) requestLogger(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-		next.ServeHTTP(rec, r)
-		if strings.HasPrefix(r.URL.Path, "/api/") {
-			s.logger.Info("request", "method", r.Method, "path", r.URL.Path, "status", rec.status, "duration", time.Since(start).String())
+		userID := ""
+		next.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), ctxLogUser, &userID)))
+		if !strings.HasPrefix(r.URL.Path, "/api/") {
+			return
 		}
+		level := slog.LevelInfo
+		if r.URL.Path == "/api/health" && rec.status == http.StatusOK {
+			level = slog.LevelDebug // probes would drown everything else
+		}
+		attrs := []any{
+			"method", r.Method, "path", r.URL.Path, "status", rec.status,
+			"duration_ms", float64(time.Since(start).Microseconds()) / 1000,
+		}
+		if userID != "" {
+			attrs = append(attrs, "user_id", userID)
+		}
+		s.logger.Log(r.Context(), level, "request", attrs...)
 	})
 }
 

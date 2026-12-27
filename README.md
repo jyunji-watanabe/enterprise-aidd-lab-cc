@@ -72,7 +72,7 @@ make dev-frontend   # Vite: http://localhost:5173 （/api を :8080 にプロキ
 4. 詳細画面の「経費精算書（印刷）」→ 申請番号・承認履歴・明細・合計・捺印欄（承認者名＋タイムスタンプ）を表示。「印刷 / PDF保存」でブラウザの印刷ダイアログから PDF 保存（印刷用CSSで A4 レイアウト）
 5. `admin1`「帳票・バッチ」→ 期間を指定して「CSVダウンロード」（精算確定データ、UTF-8 BOM付き）
 6. `admin1`「帳票・バッチ」→「リマインドバッチを実行」→ 対象2件のリマインド（ダミーメール）ログが表示される
-   CLI からは `make remind`（または `bin/expense remind -db <db>`）。ダミーメールは標準出力に `[DUMMY MAIL] to=...` として出力され、`reminder_logs` テーブルにも記録されます。
+   CLI からは `make remind`（または `bin/expense remind -db <db>`）。ダミーメールは標準出力のログに `[DUMMY MAIL]`（宛先・件名・本文）として出力され、`reminder_logs` テーブルにも記録されます。
 7. `admin1`「マスタ管理」で勘定科目・部門・ユーザーを追加/更新/削除 →「監査ログ」で操作前後の JSON・IP・User-Agent を確認、「改ざん検証」でハッシュチェーンを検証
 8. RBAC の確認: `employee1` のセッションで `GET /api/users` 等の管理APIを直接叩くと **403 Forbidden**
 

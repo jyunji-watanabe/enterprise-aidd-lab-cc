@@ -149,6 +149,7 @@ base の値を overlay が `behavior: merge` で上書きする。
 | `EXPENSE_STATIC` | `/app/static` | 〃 | イメージ内のフロントエンドの場所 |
 | `EXPENSE_SEED` | `false` | `true` | DB が空のときだけテストユーザーとサンプルを投入（理由は「設計上の判断」） |
 | `EXPENSE_SECURE_COOKIE` | `false` | `true` | セッション Cookie に `Secure` を付ける |
+| `EXPENSE_LOG_FORMAT` | `json` | 〃 | ログの形式。`json` か `text`（未設定なら `text`。「ログ」参照） |
 
 - **`Secure` を明示的に有効にする理由**：TLS は Route（edge）で終端し、Pod には平文 HTTP で届く。アプリからは HTTPS かどうか
   分からないので、設定で伝える。
@@ -251,6 +252,49 @@ oc delete job remind-manual-1 -n <NAMESPACE>                        # 後片付�
 アプリでは `admin1` でログインし、「帳票・バッチ」のリマインド履歴と「監査ログ」（実行者 `system`）で確認できる。
 
 観察結果：手動実行のジョブは完了し、アプリのリマインド履歴と監査ログ（実行者 `system`）の両方に記録された。
+
+## ログ
+
+アプリは `log/slog` で標準出力に 1 行 1 件のログを書く。OpenShift はコンテナの標準出力・標準エラーをそのまま Pod のログとして
+扱うので、ファイルやログ用の設定は要らない。クラスタでは JSON（ConfigMap の `EXPENSE_LOG_FORMAT=json`）、ローカルでは
+読みやすいテキスト（既定値）になる。
+
+```json
+{"time":"2026-12-27T09:05:35.793Z","level":"INFO","msg":"request","method":"POST","path":"/api/auth/login","status":200,"duration_ms":68.781,"user_id":"employee1"}
+```
+
+| `msg` | level | 主なフィールド |
+|---|---|---|
+| `request` | INFO | `method`, `path`, `status`, `duration_ms`（数値、ミリ秒）, `user_id`（認証できたときだけ。バッチは `system`） |
+| `reminder batch started` / `finished` | INFO | `run_id`, `user_id`, `threshold` / `targets`, `reminders` |
+| `[DUMMY MAIL]` | INFO | `run_id`, `to`, `subject`, `body` |
+| `batch token rejected` | WARN | `path`, `configured`（トークンが設定されているか） |
+| `reminder batch failed`, `internal error`, `panic`, `fatal` | ERROR | `err` など |
+
+- **出さないもの**：パスワード、セッション Cookie、バッチ用トークン、リクエストの本文・ヘッダ・クエリ文字列。ログインに失敗したときの
+  入力 ID も出さない（パスワードを ID 欄に打ち間違えることがあるため）。
+- `[DUMMY MAIL]` の本文には申請者名と金額が入る。ログを Issue / PR に貼るときは伏せる。
+- **時刻は UTC**（末尾の `Z`）。日本時間は +9 時間。
+- 成功した `/api/health` は DEBUG なので出ない（probe が数秒ごとに呼ぶため）。失敗したときは出る。
+
+### コンソールで見る
+
+Workloads → Pods → `expense-...` → **Logs** タブ。検索欄に `/api/auth/login` や `"level":"WARN"` を入れて探す。
+
+### `oc` と `jq` で絞り込む
+
+```bash
+oc logs deploy/expense -n <NAMESPACE> | jq -c 'select(.level != "INFO")'                       # 警告とエラー
+oc logs deploy/expense -n <NAMESPACE> | jq -c 'select(.path == "/api/auth/login")'             # ログイン
+oc logs deploy/expense -n <NAMESPACE> | jq -c 'select(.status >= 400) | {time, path, status}'  # 失敗したリクエスト
+oc logs deploy/expense -n <NAMESPACE> | jq -c 'select(.duration_ms > 500)'                     # 遅いリクエスト
+```
+- JSON でない行が混ざって `jq` が止まるときは `jq -cR 'fromjson? | select(...)'` にする（Go のクラッシュ時のスタックトレースなど）。
+- **ログは Pod と一緒に消える。** `oc logs` で見られるのは今の Pod の分だけ（コンテナが再起動した直後は `--previous` で 1 つ前も見られる）。
+  残す必要がある操作の記録は、DB の監査ログにある。
+
+観察結果（2026-12）：起動時の `listening` を含めて全行が JSON だった。ログイン（`user_id` と `duration_ms` 付き）と、
+わざと間違えたトークンによる `batch token rejected`（WARN）を、`jq` とコンソールの Logs タブの両方で見つけられた。
 
 ## データの永続性の確認
 

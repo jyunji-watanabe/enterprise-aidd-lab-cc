@@ -37,6 +37,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		s.writeServiceError(w, r, err)
 		return
 	}
+	setLogUser(r, user.ID)
 	http.SetCookie(w, s.sessionCookie(r, token, int(s.svc.SessionTTL.Seconds())))
 	writeJSON(w, http.StatusOK, user)
 }
