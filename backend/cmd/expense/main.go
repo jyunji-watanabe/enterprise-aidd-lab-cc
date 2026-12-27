@@ -104,15 +104,12 @@ func run(args []string, logger *slog.Logger) error {
 		if err != nil {
 			return err
 		}
-		fmt.Printf("seeded=%v db=%s\n", seeded, *dbPath)
+		logger.Info("seed finished", "seeded", seeded, "db", *dbPath)
 		return nil
 	case "remind":
-		res, err := svc.RunReminders(ctx, service.SystemActor, service.Meta{IP: "local", UserAgent: "cli"})
-		if err != nil {
-			return err
-		}
-		fmt.Printf("run=%s threshold=%s targets=%d reminders=%d\n", res.RunID, res.Threshold, res.Targets, len(res.Reminders))
-		return nil
+		// RunReminders logs the result.
+		_, err := svc.RunReminders(ctx, service.SystemActor, service.Meta{IP: "local", UserAgent: "cli"})
+		return err
 	case "serve":
 		if *doSeed {
 			seeded, err := seed.IfEmpty(ctx, svc)
