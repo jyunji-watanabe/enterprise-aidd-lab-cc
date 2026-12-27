@@ -274,6 +274,7 @@ oc delete job remind-manual-1 -n <NAMESPACE>                        # 後片付�
 - **出さないもの**：パスワード、セッション Cookie、バッチ用トークン、リクエストの本文・ヘッダ・クエリ文字列。ログインに失敗したときの
   入力 ID も出さない（パスワードを ID 欄に打ち間違えることがあるため）。
 - `[DUMMY MAIL]` の本文には申請者名と金額が入る。ログを Issue / PR に貼るときは伏せる。
+- **時刻は UTC**（末尾の `Z`）。日本時間は +9 時間。
 - 成功した `/api/health` は DEBUG なので出ない（probe が数秒ごとに呼ぶため）。失敗したときは出る。
 
 ### コンソールで見る
@@ -291,6 +292,9 @@ oc logs deploy/expense -n <NAMESPACE> | jq -c 'select(.duration_ms > 500)'      
 - JSON でない行が混ざって `jq` が止まるときは `jq -cR 'fromjson? | select(...)'` にする（Go のクラッシュ時のスタックトレースなど）。
 - **ログは Pod と一緒に消える。** `oc logs` で見られるのは今の Pod の分だけ（コンテナが再起動した直後は `--previous` で 1 つ前も見られる）。
   残す必要がある操作の記録は、DB の監査ログにある。
+
+観察結果（2026-12）：起動時の `listening` を含めて全行が JSON だった。ログイン（`user_id` と `duration_ms` 付き）と、
+わざと間違えたトークンによる `batch token rejected`（WARN）を、`jq` とコンソールの Logs タブの両方で見つけられた。
 
 ## データの永続性の確認
 
