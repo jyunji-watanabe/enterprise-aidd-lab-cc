@@ -36,15 +36,24 @@ GitHub の main へ push ──(Webhook)──▶ クラスタが GitHub のソ�
   `oc version` でクライアントとクラスタのバージョン差がマイナー 1 つ以内であることを確認する。
   dev container を使わない場合は Mac に `brew install openshift-cli` でもよい。
 - Developer Sandbox のアカウント（30 日ごとにリセットされる）。
-- **自分の fork**（このリポジトリの管理者以外）。`main` への push で自動ビルドするには、Webhook を登録できる自分のリポジトリが必要。
-  GitHub で fork し（public のまま）、その fork を clone して作業する。
+- GitHub アカウント。`main` への push で自動ビルドするには、Webhook を登録できる自分のリポジトリ（fork）が必要。
+- dev container を使う場合は Docker と VS Code（Dev Containers 拡張）。
 
 ## 初回デプロイ
 
-1. **ログイン**：Sandbox の Web コンソール右上のユーザーメニュー →「Copy login command」→「Display Token」。
+1. **fork して clone する**：GitHub でこのリポジトリを fork し（public のまま）、**自分の fork** を clone する
+   （このリポジトリの管理者は fork せず、そのまま clone する）。
+   ```bash
+   git clone https://github.com/<GITHUB_USER>/enterprise-aidd-lab-cc.git
+   cd enterprise-aidd-lab-cc
+   git remote get-url origin   # 自分の fork の URL が表示される（これがビルド元になる）
+   ```
+   VS Code でフォルダを開き、「Dev Containers: Reopen in Container」を実行する。以降のコマンドは dev container の
+   ターミナルで、リポジトリのルートから実行する。
+2. **ログイン**：Sandbox の Web コンソール右上のユーザーメニュー →「Copy login command」→「Display Token」。
    表示された `oc login --token=<TOKEN> --server=<SANDBOX_API_URL>` を dev container のターミナルで実行する。
    トークンは dev container 内の `~/.kube/config` にだけ保存される（ホストの `~/.kube` はマウントしない）。
-2. **namespace を設定**：
+3. **namespace を設定**：
    ```bash
    cp deploy/overlays/sandbox/local.env.example deploy/overlays/sandbox/local.env
    oc project -q          # 表示された名前を local.env の NAMESPACE= に書く
@@ -52,11 +61,11 @@ GitHub の main へ push ──(Webhook)──▶ クラスタが GitHub のソ�
    ビルド元のリポジトリは設定しなくてよい。`make oc-deploy` が、この clone の `origin` の URL を BuildConfig に入れる
    （fork を clone していれば fork、SSH の URL は HTTPS に変換）。ブランチは `main`。
    `origin` 以外のリポジトリや別のブランチをビルドするときだけ、`local.env` に `BUILD_GIT_URL` / `BUILD_GIT_REF` を設定する。
-3. **バッチ用トークンの Secret を作る**（git の外で作り、値は表示も保存もしない）：
+4. **バッチ用トークンの Secret を作る**（git の外で作り、値は表示も保存もしない）：
    ```bash
    oc create secret generic expense-batch --from-literal=token="$(openssl rand -hex 32)" -n <NAMESPACE>
    ```
-4. **マニフェストを適用**：
+5. **マニフェストを適用**：
    ```bash
    make oc-deploy         # overlay を合成し、Git URL を入れて oc apply
    ```
@@ -67,14 +76,14 @@ GitHub の main へ push ──(Webhook)──▶ クラスタが GitHub のソ�
    oc get bc expense -n <NAMESPACE> -o jsonpath='{.spec.source.git.uri} {.spec.source.git.ref}{"\n"}'
    ```
    適用には必ず `make oc-deploy` を使う。`oc apply -k` を直接実行すると Git URL が仮の値のままになり、GitHub からのビルドは失敗する。
-5. **GitHub の Webhook を登録**：「GitHub からの自動ビルド（Webhook）」の「設定」を行う（fork の場合は**自分の fork** に登録する）。
-6. **イメージをビルド**：
+6. **GitHub の Webhook を登録**：「GitHub からの自動ビルド（Webhook）」の「設定」を行う（fork の場合は**自分の fork** に登録する）。
+7. **イメージをビルド**：
    ```bash
    make oc-build          # = oc start-build expense --from-repo=. --follow + rollout status
    ```
    `--from-repo=.` は **コミット済みの HEAD** だけをアップロードする（`node_modules` 等は送られない）。
    未コミットの変更は含まれないので、先にコミットすること。
-7. **動作確認**：`make oc-url` で表示された URL をブラウザで開き、シード済みアカウント
+8. **動作確認**：`make oc-url` で表示された URL をブラウザで開き、シード済みアカウント
    （例: `employee1` / `Passw0rd!`、一覧は README の「テスト用ログインアカウント」）でログインする。
 
 コードの変更は `main` に push（PR をマージ）すれば自動で反映される。`main` に入れる前のコミットを試すときは `make oc-build`。
@@ -416,7 +425,7 @@ Web コンソールでは Topology → expense → Pod を開き、「Events」�
 
 ## 30 日リセット後の再デプロイ
 
-Sandbox がリセットされるとリソースもデータも消える。上の「初回デプロイ」の 1〜7 をそのまま繰り返す
+Sandbox がリセットされるとリソースもデータも消える。上の「初回デプロイ」の 2〜8 を繰り返す（clone 済みなので 1 は不要）
 （新しいトークンでログインし直し、namespace が変わっていれば `local.env` を更新する。Webhook の secret も URL も変わるので、
 GitHub 側の古い Webhook は削除して登録し直す）。DB は空から再シードされる。
 
