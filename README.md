@@ -31,8 +31,13 @@ docker compose up --build   # http://localhost:8080
 ```
 （Dockerfile はマルチステージ構成：Node でフロントをビルド → Go で静的バイナリをビルド → alpine に同梱。DB は `expense-data` ボリュームに保存）
 
-### OpenShift（Developer Sandbox）にデプロイ
-手順は [docs/openshift-deploy.md](docs/openshift-deploy.md) を参照（Kustomize: `deploy/base` + `deploy/overlays/sandbox`、イメージはクラスタ内でビルド）。
+### Developer Sandbox（OpenShift）で試す
+無料の [Red Hat Developer Sandbox](https://developers.redhat.com/developer-sandbox) に、自分の fork からデプロイできます。
+
+- **デプロイされるもの**: このアプリ（1 Pod、SQLite 用の永続ボリューム、HTTPS の公開 URL）、平日 9:00 のリマインドバッチ、fork の `main` への push で動く自動ビルド。イメージはクラスタ内でビルドするので、レジストリのアカウントは不要です。
+- **必要なもの**: Developer Sandbox のアカウント、GitHub アカウント（このリポジトリの fork）、`oc`（dev container に同梱）
+- **所要時間の目安**: 初回は 30 分ほど
+- **手順**: [docs/openshift-deploy.md](docs/openshift-deploy.md) の「前提」と「初回デプロイ」
 
 ### 開発モード（ホットリロード）
 ```bash

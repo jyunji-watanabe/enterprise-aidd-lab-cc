@@ -84,12 +84,28 @@ OC_OVERLAY ?= sandbox
 OC_ENV     := deploy/overlays/$(OC_OVERLAY)/local.env
 -include $(OC_ENV)
 
+# The repository the cluster builds: this clone's `origin` (so a fork builds the fork), as an
+# HTTPS URL without credentials. BUILD_GIT_URL / BUILD_GIT_REF in local.env override it.
+BUILD_GIT_URL ?=
+BUILD_GIT_REF ?=
+ORIGIN_GIT_URL = $(shell git remote get-url origin 2>/dev/null | sed -E \
+  -e 's,^(ssh|https)://([^/@]*@)?,https://,' -e 's,^[^/@]+@([^:/]+):,https://\1/,')
+SOURCE_GIT_URL = $(or $(strip $(BUILD_GIT_URL)),$(ORIGIN_GIT_URL))
+# Replace `uri:` / `ref:` only inside the rendered BuildConfig document.
+SED_GIT_URL = /^kind: BuildConfig$$/,/^---/s|^\( *uri: \).*|\1$(SOURCE_GIT_URL)|
+SED_GIT_REF = /^kind: BuildConfig$$/,/^---/s|^\( *ref: \).*|\1$(BUILD_GIT_REF)|
+
 oc-check:
 	@test -n "$(NAMESPACE)" || { echo "NAMESPACE is not set: copy $(OC_ENV).example to $(OC_ENV) and fill it in"; exit 1; }
 	@oc whoami >/dev/null || { echo "Not logged in: run the 'oc login --token=... --server=...' command from the web console"; exit 1; }
 
 oc-deploy: oc-check ## Apply the Kustomize overlay (OC_OVERLAY=sandbox) to NAMESPACE from local.env
-	oc apply -k deploy/overlays/$(OC_OVERLAY) -n $(NAMESPACE)
+	@case "$(SOURCE_GIT_URL)" in https://?*) ;; \
+	  *) echo "No HTTPS Git URL to build from: set BUILD_GIT_URL in $(OC_ENV)"; exit 1;; esac
+	@echo "The cluster will build from $(SOURCE_GIT_URL) (branch: $(or $(BUILD_GIT_REF),as in buildconfig.yaml))"
+	@set -o pipefail; oc kustomize deploy/overlays/$(OC_OVERLAY) \
+	  | sed -e '$(SED_GIT_URL)' $(if $(BUILD_GIT_REF),-e '$(SED_GIT_REF)') \
+	  | oc apply -n $(NAMESPACE) -f -
 
 oc-build: oc-check ## Build the image in the cluster from the committed HEAD (triggers a rollout)
 	@# --wait makes a failed build fail this target (--follow alone exits 0).
