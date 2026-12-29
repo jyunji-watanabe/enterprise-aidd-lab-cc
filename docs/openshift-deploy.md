@@ -151,6 +151,16 @@ GitHub の main へ push ──(Webhook)──▶ クラスタが GitHub のソ�
 
 4. **届くことを確認する**：登録すると GitHub が `ping` を送る。Webhook の「Recent Deliveries」で応答が 200 ならよい（`ping` ではビルドは始まらない）。
 
+### 確認：別のリポジトリからデプロイする
+
+fork の代わりに、このリポジトリのコピーを別の public リポジトリとして作り、そこから clone して試した（2026-12）。
+
+- `make oc-deploy` は、git 管理下のファイルを編集しなくても、コピーの URL を BuildConfig に設定した。
+- コピーに Webhook を登録して `main` に push すると、コピーにしかないコミットがビルドされ、`Complete` になった（約 4 分半）。
+
+`oc get builds -w` では、ビルドの完了後に古いビルドの行がもう一度出ることがある。再実行ではなく、履歴の上限
+（`successfulBuildsHistoryLimit: 2`）を超えたビルドが削除されたことを示す。
+
 ### 既存の BuildConfig（Binary source）からの移行
 
 以前の BuildConfig がある環境では、source の `binary` と `git` が衝突して `make oc-deploy` がエラーになる。一度だけ作り直す
