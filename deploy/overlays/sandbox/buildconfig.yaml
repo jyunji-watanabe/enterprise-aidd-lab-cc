@@ -9,7 +9,10 @@ spec:
   source:
     type: Git
     git:
-      uri: https://github.com/jyunji-watanabe/enterprise-aidd-lab-cc.git
+      # Placeholder (`.invalid` is reserved by RFC 2606, so nobody can ever register this host):
+      # `make oc-deploy` replaces it with the URL of your clone's `origin`. A plain `oc apply -k`
+      # leaves it, so builds fail instead of using a wrong repository.
+      uri: https://git.invalid/deploy-with-make-oc-deploy.git
       ref: main
   triggers:
     # Pushes to branches other than `ref` are ignored. The Secret (key: WebHookSecretKey) is
