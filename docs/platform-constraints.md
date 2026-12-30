@@ -4,7 +4,7 @@
 理由・確認結果・コマンドは [openshift-deploy.md](openshift-deploy.md) にあり、ここには結論だけを書く。
 
 対象は Developer Sandbox。書いてあるのは、Sandbox で確認したこと、このリポジトリのマニフェストとコードで決めていること、
-OpenShift / Kubernetes の仕様。確認できていないことは「未確認」と書く。
+OpenShift / Kubernetes の仕様。
 
 ## データ（SQLite と PVC）
 
