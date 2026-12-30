@@ -340,6 +340,9 @@ func currentUser(r *http.Request) store.User {
 // spaHandler serves static files and falls back to index.html for client-side routes.
 // Files are read through os.DirFS, which rejects ".." and absolute paths, so a
 // request can never reach outside dir.
+//
+// index.html names the current asset files, so browsers must check it on every load to pick up
+// a new version. Files in assets/ have a content hash in their name and never change.
 func spaHandler(dir string) http.Handler {
 	root := os.DirFS(dir)
 	files := http.FileServerFS(root)
@@ -348,9 +351,14 @@ func spaHandler(dir string) http.Handler {
 		if name == "" {
 			name = "."
 		}
+		w.Header().Set("Cache-Control", "no-cache")
 		if st, err := fs.Stat(root, name); err != nil || st.IsDir() {
 			http.ServeFileFS(w, r, root, "index.html")
 			return
+		}
+		// Only for files that exist: a missing asset gets index.html above, which must not be kept.
+		if strings.HasPrefix(name, "assets/") {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		}
 		files.ServeHTTP(w, r)
 	})
