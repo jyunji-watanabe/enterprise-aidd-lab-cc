@@ -440,3 +440,46 @@ func TestSPAHandlerServesFilesAndBlocksTraversal(t *testing.T) {
 		}
 	}
 }
+
+func TestCacheControl(t *testing.T) {
+	dist := t.TempDir()
+	if err := os.MkdirAll(dist+"/assets", 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{"index.html": "INDEX", "favicon.ico": "ICON", "assets/app-abc123.js": "APP"} {
+		if err := os.WriteFile(dist+"/"+name, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err := store.Open(context.Background(), ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	h := httpapi.New(service.New(st, logger), logger, httpapi.Options{StaticDir: dist}).Handler()
+
+	const immutable = "public, max-age=31536000, immutable"
+	for _, tc := range []struct{ path, body, want string }{
+		{"/", "INDEX", "no-cache"},
+		{"/expenses/1", "INDEX", "no-cache"},
+		{"/favicon.ico", "ICON", "no-cache"},
+		{"/assets/app-abc123.js", "APP", immutable},
+		// An asset of another version falls back to index.html, which must not be kept.
+		{"/assets/app-old.js", "INDEX", "no-cache"},
+		{"/assets/", "INDEX", "no-cache"},
+		{"/api/health", "", "no-store"},
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if rec.Code != http.StatusOK {
+			t.Errorf("%s: status %d", tc.path, rec.Code)
+		}
+		if got := rec.Header().Get("Cache-Control"); got != tc.want {
+			t.Errorf("%s: Cache-Control %q, want %q", tc.path, got, tc.want)
+		}
+		if tc.body != "" && rec.Body.String() != tc.body {
+			t.Errorf("%s: body %q, want %q", tc.path, rec.Body.String(), tc.body)
+		}
+	}
+}
